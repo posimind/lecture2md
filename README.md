@@ -1,0 +1,292 @@
+# lecture2md
+
+프리젠테이션 위주의 장시간(1~9시간) YouTube 강의 영상과 부속 자료(pdf 슬라이드,
+ipynb, 샘플 코드, md)를 **통합**하여, 분할·네비게이션·타임스탬프 링크가 적용된
+상세 markdown 강의 문서 세트를 생성하는 **Claude Code 플러그인**.
+
+```
+YouTube 영상 ──▶ 전처리(전사+프레임+정렬) ─┐
+sources/ 자료 ──▶ /ingest (정규화 md) ─────┼──▶ /merge ──▶ docs/ (분할·색인)
+실습 빈칸    ──▶ /fill-materials ──────────┘
+```
+
+설계 원칙·인터페이스 계약 전문: [.claude/plan/lecture2md-workspace-plan.md](.claude/plan/lecture2md-workspace-plan.md)
+
+---
+
+## 1. 핵심 개념
+
+**도구와 데이터를 분리한다.** 이 저장소(플러그인)는 재사용 도구이고, 강좌마다
+별도의 **워크스페이스**를 만들어 소모한다. 워크스페이스는 세 영역으로 나뉜다:
+
+| 디렉토리 | 역할 | 규율 |
+|---|---|---|
+| `sources/` | 원자료 (사용자가 배치) | **파이프라인이 절대 수정하지 않음** — 해시 스냅샷으로 불변 검증 |
+| `build/` | 중간 산출물 (전사·프레임·manifest·노트) | 전부 재생성 가능 — 지워도 됨, .gitignore 대상 |
+| `docs/` | 최종 납품물 (분할 md + 색인 + 이미지) | 유일하게 밖으로 나가는 결과물 |
+
+전처리 산출물과 커맨드는 `build/chN/manifest.json` 이라는 **단일 계약**으로만
+통신하고, 문서의 모든 섹션에는 기계 앵커(`<!-- v=1 t=1234 -->`)와 독자용
+타임스탬프 링크(`[▶ 1:02:14](https://youtu.be/ID?t=3734)`)가 붙어 원본 영상
+구간으로 바로 이동할 수 있다.
+
+## 2. 설치·요구 사항
+
+```bash
+# 원격 설치 (GitHub) — .claude-plugin/marketplace.json 기반
+claude plugin marketplace add posimind/lecture2md
+claude plugin install lecture2md@lecture2md
+
+# 로컬 개발 설치 — 저장소를 skills 디렉토리에 심볼릭 링크.
+# .claude-plugin/plugin.json 이 있는 디렉토리는 lecture2md@skills-dir
+# 플러그인으로 자동 로드된다 (커맨드·스킬 모두 등록).
+ln -s /path/to/lecture2md ~/.claude/skills/lecture2md
+
+# 도구 점검
+bash /path/to/lecture2md/scripts/check_tools.sh
+```
+
+비공개 저장소면 접근 가능한 git URL 로 등록한다:
+`claude plugin marketplace add git@github.com:posimind/lecture2md.git`.
+원격 설치본은 `claude plugin update lecture2md` 로 갱신한다.
+
+직접 설치가 필요한 것은 **uv 와 ffmpeg** 뿐이다 (`brew install uv ffmpeg`).
+나머지(yt-dlp, mlx-whisper, pymupdf, rapidfuzz, nbformat, scenedetect, OCR)는
+uv/uvx 가 실행 시점에 자동 해결한다. mlx-whisper 는 Apple Silicon 전용.
+
+---
+
+## 3. 사용 흐름 한눈에
+
+| 단계 | 어디서 | 무엇을 | 결과물 |
+|---|---|---|---|
+| ① 온보딩 | Claude 세션 | `/lecture2md:init-course <URL> <경로>` | 워크스페이스 골격 + course.yaml 초안 |
+| ② 자료 배치 | 사용자 직접 | sources/ 에 pdf·ipynb·코드 복사 → materials 확정 | course.yaml `materials:` |
+| ③ 전처리 | **터미널** (장시간) | `preprocess.sh all` | build/ (전사·프레임·manifest) |
+| ④ ch1 파일럿 | Claude 세션 | ingest → make-notes → fill-materials → merge → verify | docs/ch1-\*.md + 비용 실측 |
+| ⑤ 배치 | 터미널 (headless) | `run_batch.sh ch2 chN` | docs/ 전 챕터 |
+| ⑥ 최종화 | Claude 세션 | REVIEW 일괄 검토, `/lecture2md:add-frames` 보강 | 납품 가능한 docs/ |
+
+---
+
+## 4. 단계별 가이드
+
+### ① 강좌 온보딩 — `/lecture2md:init-course`
+
+```
+> /lecture2md:init-course https://youtu.be/VIDEO_ID ~/courses/my-course
+```
+
+커맨드가 하는 일: 워크스페이스 골격 생성, 영상 메타데이터(길이·챕터·자막 유무)
+조회 후 course.yaml 초안 작성, 출력 분할 정책 제안. **사용자 동의를 받은 뒤**
+uv 실행 허용 규칙(`.claude/settings.json`)도 복사한다 — 이것이 없으면 headless
+배치에서 파이프라인 스크립트 호출이 승인 게이트에 막힌다.
+
+완료 후 구조:
+
+```
+~/courses/my-course/
+├── course.yaml          # 강좌 프로파일 — 강좌별 차이는 전부 여기에
+├── CLAUDE.md            # 워크스페이스 규율 + 강좌 오버라이드
+├── .claude/settings.json  # uv run/uvx 허용 (동의 후 복사)
+├── .gitignore           # build/ 제외
+├── sources/{slides,notebooks,samples,notes,env}/   # 비어 있음 — ②에서 채움
+├── build/               # 비어 있음 — ③에서 채워짐
+└── docs/assets/         # 비어 있음 — ④⑤에서 채워짐
+```
+
+### ② 원자료 배치 — 사용자 직접
+
+보유 자료를 `sources/` 하위에 복사한 뒤, 세션에서 스캔을 요청하면 materials
+초안(kind·role·map)을 제안받아 course.yaml 에 확정한다.
+
+```
+sources/
+├── slides/*.pdf         # 강의 슬라이드   → role: reference, map: by_toc
+├── notebooks/ch*.ipynb  # 실습 노트북     → 빈칸이면 role: fill
+├── samples/**/*.cpp     # 샘플 코드       → role: reference, map: manual
+├── notes/*.md           # 강사 보조 문서  → role: reference
+└── env/requirements.txt # 실습 환경 명세
+```
+
+**role 의 의미**: `reference`(내용을 문서에 통합) / `fill`(영상 근거로 빈칸
+채우기) / `asset`(변환 없이 링크만). 자료가 없어도 파이프라인은 동작한다 —
+영상만으로 노트가 생성되고, 프레임이 유일한 시각 근거가 된다.
+
+이 시점 이후 **sources/ 는 읽기 전용**이다. 전처리가 전체 해시 스냅샷을 떠서
+verify 가 매번 불변을 검증한다.
+
+### ③ 전처리 — `preprocess.sh` (터미널에서, 세션 밖)
+
+다운로드·전사에 수십 분~수 시간이 걸리므로 Claude 세션 안에서 돌리지 않는다.
+
+```bash
+cd ~/courses/my-course
+bash /path/to/lecture2md/scripts/preprocess.sh all
+```
+
+내부 8단계: `fetch → transcribe → chapters → split → capture → ocr → align →
+manifest`. 각 단계는 `build/state.json` 에 입력 지문을 기록해 **재실행 시 완료
+단계를 건너뛴다** (중단 후 그냥 다시 실행하면 이어서 진행).
+
+사용자 개입이 필요한 두 지점:
+
+- **챕터 확정 (exit 3 으로 멈춘 경우)**: YouTube 챕터도 pdf 목차도 없으면
+  `build/chapters.proposed.json`(또는 LLM 분할 프롬프트)이 생성된다.
+  경계를 검토·수정한 뒤 확정한다:
+  ```bash
+  bash .../preprocess.sh chapters --confirm
+  bash .../preprocess.sh all        # 나머지 단계 계속
+  ```
+- **전사 품질 게이트 (exit 2 로 멈춘 경우)**: whisper 반복 루프·침묵 환각이
+  감지되면 손상 구간을 보고하고 멈춘다. 모델 변경이나 원인 확인 후:
+  ```bash
+  bash .../preprocess.sh --stage transcribe --force
+  ```
+
+완료 후 구조:
+
+```
+build/
+├── state.json               # 단계별 완료 지문 (멱등 재개 근거)
+├── sources.hashes.json      # 원본 불변 검사 기준
+├── chapters.json            # 확정된 챕터 경계
+├── media/
+│   ├── video.mp4  info.json
+│   └── transcript.txt       # 한 줄 = "[절대초] 텍스트"
+├── frames_raw/              # 전역 캡처 (장면 전환 + phash 중복 제거)
+├── logs/                    # 단계별 로그
+└── chN/                     # 챕터마다
+    ├── transcript.txt  frames/  frames_ocr/  frames.json
+    ├── align.json           # 슬라이드 pdf ↔ 타임라인 정렬 (pdf 있을 때)
+    └── manifest.json        # ★ 커맨드가 소비하는 유일한 계약
+```
+
+### ④ ch1 파일럿 — Claude 세션에서 (규칙·비용 보정)
+
+배치 전에 챕터 하나로 품질과 토큰 비용을 실측한다. 한 세션 = 한 챕터.
+
+```
+> /lecture2md:ingest ch1          # 참조 자료 정규화 → build/ch1/ingested/*.md
+> /lecture2md:make-notes ch1      # 상세 강의 노트   → build/ch1/notes.md
+> /lecture2md:fill-materials ch1  # 빈칸 실습 채우기 → build/ch1/practice_filled.*
+>                                 #   (fill 자료 없으면 자동 스킵)
+> /lecture2md:merge ch1           # 3원 병합+분할    → docs/ch1-NN-슬러그.md + index.md
+> /lecture2md:verify ch1          # 결정론 검사 + LLM 의미 검사
+```
+
+각 커맨드 후 생기는 것:
+
+| 커맨드 | 산출물 | 확인 포인트 |
+|---|---|---|
+| ingest | `build/ch1/ingested/*.md` (출처 주석 포함) | 미배정 자료 보고 여부 |
+| make-notes | `build/ch1/notes.md` + manifest `sections` 슬러그 고정 | notes_ratio 0.5~0.7, 프레임 이미지 채택 목록 |
+| fill-materials | `build/ch1/practice_filled.ipynb` | 영상 근거 주석 |
+| merge | `docs/ch1-*.md`, `docs/index.md`, `docs/assets/` | 섹션 분할·네비게이션 링크 |
+| verify | `build/logs/verify-ch1.json`, `review-ch1.md` | **exit 0 PASS / 1 REVIEW / 2 FAIL** |
+
+파일럿 결과를 보고 course.yaml(분량·모델 라우팅)과 규칙을 보정한 뒤 배치로
+간다. 모델 라우팅은 `models:` (make-notes·merge 상위 / ingest·verify 하위)로
+지정하며 `model_aliases:` 로 실제 모델명을 바꿀 수 있다.
+
+**비용 실측**: 파일럿을 headless 로 돌리면(`run_batch.sh ch1 ch1`) 커맨드별
+토큰·비용이 `build/logs/costs.jsonl` 에 자동 기록되고, 다음이 전체 강좌
+비용을 챕터 길이 비례로 외삽 추정한다:
+
+```bash
+uv run /path/to/lecture2md/scripts/cost_report.py report
+```
+
+대화형 세션으로 돌린 파일럿은 자동 기록되지 않는다 — 세션 안에서 `/cost` 로
+확인한다.
+
+### ⑤ 배치 — `run_batch.sh` (터미널, headless)
+
+```bash
+cd ~/courses/my-course
+bash /path/to/lecture2md/scripts/run_batch.sh ch2 ch7        # [--yes: 프롬프트 생략]
+```
+
+- 챕터×커맨드 순서로 `claude -p` 를 호출하고, 완료 단계는 state.json 으로
+  스킵한다 — **중단됐으면 같은 명령을 다시 실행하면 그 지점부터 재개**된다.
+- ch1 파일럿 완료 기록(`build/logs/verify-ch1.json`)이 없으면 경고한다.
+- 일시적 API 오류는 1회 재시도 후, 실패 지점을 명시하고 중단한다.
+- verify 게이트: **FAIL(2) → 배치 중단** / REVIEW(1) → `build/logs/review-chN.md`
+  에 누적하고 계속.
+- 커맨드마다 토큰·비용이 `build/logs/costs.jsonl` 에 실측 기록되고, 배치
+  종료 시 챕터×커맨드 비용 표와 미실측 챕터 외삽 추정이 출력된다
+  (`cost_report.py report` 로 언제든 재출력).
+
+### ⑥ 보강·최종화 — Claude 세션에서
+
+- **누적 REVIEW 일괄 검토**: `build/logs/review-ch*.md` 를 열어 항목별로 확인.
+- **프레임 이미지 증분 보강**: 완성된 문서에 다이어그램·도표·정리 슬라이드가
+  부족하면 재생성 없이 추가할 수 있다:
+  ```
+  > /lecture2md:add-frames ch3
+  ```
+  앵커(t)와 프레임(t)이 같은 타임라인을 쓰므로 정확한 섹션에 삽입되고,
+  notes.md 에도 미러링되어 이후 merge 재실행에도 유실되지 않는다.
+- index.md 목차·저작권 고지 확인 후 docs/ 를 납품(개인 학습용 내부 보관 한정).
+
+---
+
+## 5. 검증 체계
+
+`/lecture2md:verify chN` 은 2단 구조다. 1단(결정론, `verify_checks.py`)이
+기계로 검사 가능한 것을 전부 맡고, 통과 시에만 2단(LLM 의미 검사 — 통합 누락·
+정합성 표본 대조)이 돈다.
+
+| 1단 검사 | 내용 | 위반 시 |
+|---|---|---|
+| 원본불변 | sources/ 해시가 스냅샷과 동일 | FAIL |
+| 분할무결성 | prev/next/index 링크, 깨진 상대 링크 | FAIL |
+| 앵커형식 | 앵커 문법, 시간 단조성, ▶ 링크 ID·t 일치 | FAIL/REVIEW |
+| provenance | 통합 블록의 출처 주석, ingested 반영 여부 | REVIEW |
+| 전사품질 | 밀도·고유율·반복 점유율 (whisper 환각 검출) | FAIL |
+| 분량·커버리지 | notes_ratio 범위, 10분 버킷 커버리지 | REVIEW |
+| 프레임활용 | 프레임이 있는데 문서 이미지 0개 | REVIEW |
+| 시크릿 | 토큰·키 패턴 유출 스캔 | FAIL |
+
+전사 품질은 독립 실행도 가능: `uv run scripts/transcript_qa.py [chN]`
+(exit 2 = 재전사 필요, make-notes 가 진입 시 자동 게이트).
+
+## 6. 트러블슈팅
+
+| 증상 | 원인·처치 |
+|---|---|
+| 배치가 조용히 멈춤 | 로그(`build/logs/<cmd>-<ch>.log`) 확인 → 같은 명령 재실행으로 재개 |
+| headless 에서 uv 호출이 거부됨 | 워크스페이스를 대화형으로 한 번 열어 신뢰 승인 (settings.json 활성화). run_batch 는 `--allowedTools` 로 이중 방어됨 |
+| 전사가 같은 문구 반복(환각 루프) | `transcript_qa.py` 가 검출 — `preprocess.sh --stage transcribe --force` 재전사. 임계치는 course.yaml `verify.transcript_*` |
+| yt-dlp 다운로드 실패 | fetch 가 원인(연령 제한/멤버십/비공개/지역)을 구분 보고 — `--cookies-from-browser` 인증 안내 참고 |
+| 챕터 경계가 이상함 | `build/chapters.proposed.json` 수정 → `preprocess.sh chapters --confirm`, 또는 course.yaml `chapters:` 에 수동 지정 (최우선) |
+| 완성 문서에 다이어그램이 빠짐 | `/lecture2md:add-frames chN` 으로 재생성 없이 증분 삽입 |
+| crv 캡처 도구 | 스텁 상태 — `L2M_CRV_CMD` 템플릿 주입 전까지 alt 폴백(scenedetect+phash) 자동 사용 |
+
+## 7. 저장소 구조 (플러그인)
+
+```
+.claude-plugin/              plugin.json + marketplace.json (원격 설치용)
+commands/                    슬래시 커맨드 7종 (init-course, ingest, make-notes,
+                             fill-materials, merge, verify, add-frames)
+skills/lecture2md/           공통 규칙·계약 + content_type/kind 별 참조 문서
+scripts/                     전처리·정렬·검증·배치 (uv 인라인 스크립트)
+  lib/l2m.py                 course.yaml·state.json 유일 접근 계층 (CLI)
+  preprocess.sh              전처리 8단계 드라이버 (멱등)
+  transcript_qa.py           전사 품질 게이트
+  verify_checks.py           결정론 검사 — exit PASS(0)/REVIEW(1)/FAIL(2)
+  run_batch.sh               headless 배치 (재시도·재개·verify 게이트·비용 실측)
+  cost_report.py             토큰·비용 실측 기록/보고 + 전체 강좌 외삽 추정
+  alt/                       capture 폴백 (scenedetect + phash)
+templates/                   course.yaml / CLAUDE.md / gitignore / settings.json
+tests/                       fixture 생성기 + 구조 자동 검증
+```
+
+## 8. 회귀 테스트
+
+```bash
+bash tests/run_structure_tests.sh
+```
+
+구조 검증(앵커·링크·provenance·전사품질·분량·시크릿)은 자동, LLM 출력의 내용
+diff 는 수동 검토 대상이다. 커맨드·SKILL 개정 시 반드시 실행한다.

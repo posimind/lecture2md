@@ -1,0 +1,39 @@
+---
+description: 2단 검증 — 결정론 검사(스크립트) 통과 후 LLM 의미 검사
+argument-hint: "chN"
+---
+
+# /lecture2md:verify $ARGUMENTS
+
+## 1단 — 결정론 검사 (exit code 가 게이트)
+
+```bash
+uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" validate
+uv run "${CLAUDE_PLUGIN_ROOT}/scripts/verify_checks.py" $ARGUMENTS
+```
+
+검사 항목: 원본불변 / 분할무결성 / 앵커형식 / provenance / 분량·커버리지 / 시크릿.
+- **exit 2 (FAIL)**: 결과를 보고하고 **2단으로 진행하지 말라.** 원인별 수정
+  주체를 안내 (문서 결함 → `/lecture2md:merge` 재실행, 원본 오염 → 사용자 확인).
+- **exit 1 (REVIEW)**: `build/logs/review-$ARGUMENTS.md` 에 누적됨을 보고하고 2단 진행.
+- **exit 0 (PASS)**: 2단 진행.
+
+## 2단 — LLM 의미 검사 (1단 통과 후)
+
+기계로 판단 불가한 의미 검사만 수행한다:
+
+1. **[통합누락]** `{{paths.build}}/$ARGUMENTS/ingested/*.md` 각 자료의 핵심
+   내용이 docs/ 문서에 실제로 반영됐는지 **의미 대조** (provenance 주석
+   존재만으로 판단하지 말고 내용 기준). 반영 안 된 자료·섹션을 나열.
+2. **[정합성]** transcript 에서 5~8개 구간을 표본 추출해 해당 docs 서술과
+   대조. 사실 왜곡·수치 오류·코드 불일치 의심 구간을 표시.
+3. **[앵커표본]** 섹션 3개를 골라 앵커 t 시점의 transcript 내용과 섹션
+   주제가 일치하는지 확인.
+
+## 결과 기록
+
+2단에서 발견한 REVIEW 항목을 `{{paths.build}}/logs/review-$ARGUMENTS.md` 에
+**append** 하라 (형식: `- [통합누락|정합성|앵커표본] <내용> (근거: ...)`).
+자동 수정하지 말 것 — Phase 4 에서 일괄 수동 처리한다.
+
+최종 보고: 1단 exit code, 2단 항목별 결과, 누적 REVIEW 총 건수.

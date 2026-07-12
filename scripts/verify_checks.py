@@ -1,0 +1,397 @@
+#!/usr/bin/env -S uv run --quiet
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["pyyaml"]
+# ///
+"""결정론 검증 (§8.6 1단) — 기계로 검사 가능한 것은 전부 여기서.
+
+검사: 원본불변 / 분할무결성 / 앵커형식 / provenance / 분량·커버리지 / 시크릿
+exit code: PASS(0) / REVIEW(1) / FAIL(2)  — run_batch.sh 의 게이트.
+
+결과는 build/logs/verify-chN.json 에 기록하고, REVIEW 항목은
+build/logs/review-chN.md 에 누적한다 (Phase 4 일괄 처리 대상).
+
+사용: verify_checks.py chN [--workspace PATH]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from l2m import (  # noqa: E402
+    ANCHOR_RE,
+    HEADER_ANCHOR_RE,
+    find_workspace,
+    iter_files,
+    load_course,
+    parse_transcript,
+    sha256_file,
+    transcript_metrics,
+    transcript_violations,
+)
+
+BUCKET_SEC = 600  # 커버리지 버킷 = 10분
+PLAY_LINK_RE = re.compile(
+    r"\[▶[^\]]*\]\((?:https?://)?(?:youtu\.be/(?P<id1>[\w-]+)\?t=(?P<t1>\d+)"
+    r"|(?:www\.)?youtube\.com/watch\?v=(?P<id2>[\w-]+)&t=(?P<t2>\d+)s?)\)"
+)
+MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
+SRC_RE = re.compile(r"<!--\s*src:\s*([^>]+?)\s*-->")
+BROKEN_ANCHOR_RE = re.compile(r"<!--\s*(?:v=\S*\s+)?t=(?!\d+\s*-->)")
+
+SECRET_PATTERNS = [
+    ("aws-access-key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("private-key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----")),
+    ("github-token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b")),
+    ("anthropic-key", re.compile(r"\bsk-ant-[A-Za-z0-9-_]{20,}\b")),
+    ("openai-key", re.compile(r"\bsk-[A-Za-z0-9]{40,}\b")),
+    ("slack-token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b")),
+    ("google-api-key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
+    ("generic-secret", re.compile(
+        r"(?i)\b(?:api[_-]?key|secret|token|password|passwd)\b[\"']?\s*[:=]\s*"
+        r"[\"']([^\"'\s]{16,})[\"']")),
+]
+PLACEHOLDER_RE = re.compile(r"(?i)^[x*<{$#-]+$|your|example|placeholder|dummy|redacted|change_?me")
+
+
+class Report:
+    def __init__(self):
+        self.items: list[dict] = []
+
+    def add(self, level: str, check: str, msg: str, **extra):
+        self.items.append({"level": level, "check": check, "msg": msg, **extra})
+
+    def fail(self, check, msg, **kw):
+        self.add("FAIL", check, msg, **kw)
+
+    def review(self, check, msg, **kw):
+        self.add("REVIEW", check, msg, **kw)
+
+    def info(self, check, msg, **kw):
+        self.add("INFO", check, msg, **kw)
+
+    @property
+    def exit_code(self) -> int:
+        levels = {i["level"] for i in self.items}
+        return 2 if "FAIL" in levels else (1 if "REVIEW" in levels else 0)
+
+
+def strip_ts(transcript: str) -> str:
+    return re.sub(r"^\[\d+\] ", "", transcript, flags=re.MULTILINE)
+
+
+def ch_doc_files(course: dict, ch: str) -> list[Path]:
+    docs = Path(course["paths"]["docs"])
+    pattern = course["output"]["filename"]
+    glob = (pattern.replace("{ch}", ch).replace("{nn}", "[0-9]*")
+                   .replace("{slug}", "*").replace("{{", "{").replace("}}", "}"))
+    return sorted(docs.glob(glob))
+
+
+# ── 검사 1: 원본 불변 ───────────────────────────────────────────────────
+
+def check_sources(rep: Report, course: dict):
+    src = Path(course["paths"]["sources"])
+    snap_path = Path(course["paths"]["build"]) / "sources.hashes.json"
+    if not snap_path.exists():
+        rep.review("원본불변", "sources 해시 스냅샷 없음 — `l2m.py snapshot-sources` 실행 필요")
+        return
+    snap = json.loads(snap_path.read_text(encoding="utf-8"))
+    current = {f.relative_to(src).as_posix(): sha256_file(f) for f in iter_files(src)}
+    for k in sorted(snap):
+        if k not in current:
+            rep.fail("원본불변", f"sources 파일 삭제됨: {k}")
+        elif snap[k] != current[k]:
+            rep.fail("원본불변", f"sources 파일 변경됨: {k}")
+    added = sorted(set(current) - set(snap))
+    if added:
+        rep.review("원본불변", f"스냅샷 이후 추가된 파일 {len(added)}개 (스냅샷 갱신 검토): {added[:5]}")
+
+
+# ── 검사 2: 분할 무결성 ─────────────────────────────────────────────────
+
+def check_split(rep: Report, course: dict, ch: str, files: list[Path]):
+    docs = Path(course["paths"]["docs"])
+    index = docs / "index.md"
+    if not files:
+        rep.fail("분할무결성", f"{ch} 산출 문서가 없습니다 ({docs})")
+        return
+    if course["output"].get("index", True):
+        if not index.exists():
+            rep.fail("분할무결성", "docs/index.md 없음")
+        else:
+            idx_text = index.read_text(encoding="utf-8")
+            for f in files:
+                if f.name not in idx_text:
+                    rep.fail("분할무결성", f"index.md 에 누락: {f.name}")
+
+    names = {f.name for f in files} | {"index.md"}
+    for f in files:
+        text = f.read_text(encoding="utf-8")
+        head = "\n".join(text.splitlines()[:5])
+        if "(index.md)" not in head:
+            rep.review("분할무결성", f"{f.name}: 상단 index 링크 없음")
+        # 모든 상대 링크 검사 (외부 URL·순수 앵커 제외)
+        for m in MD_LINK_RE.finditer(text):
+            target = m.group(1)
+            if target.startswith(("http://", "https://", "#", "mailto:")):
+                continue
+            target_path = target.split("#")[0]
+            if not target_path:
+                continue
+            resolved = (f.parent / target_path).resolve()
+            if not resolved.exists():
+                rep.fail("분할무결성", f"{f.name}: 깨진 상대 링크 → {target}")
+        # prev/next 는 상대 링크 검사로 커버되지만 체인 연결성도 확인
+    # 파일 순서 체인: i번째 파일이 i+1번째를 next 로 가리키는지 (있을 때만)
+    for i, f in enumerate(files):
+        head = "\n".join(f.read_text(encoding="utf-8").splitlines()[:5])
+        linked = {m.group(1) for m in MD_LINK_RE.finditer(head)}
+        if i + 1 < len(files) and files[i + 1].name not in linked:
+            rep.review("분할무결성", f"{f.name}: next 링크가 {files[i + 1].name} 를 가리키지 않음")
+        if i > 0 and files[i - 1].name not in linked:
+            rep.review("분할무결성", f"{f.name}: prev 링크가 {files[i - 1].name} 를 가리키지 않음")
+
+
+# ── 검사 3: 앵커 형식 ───────────────────────────────────────────────────
+
+def check_anchors(rep: Report, course: dict, ch: str, files: list[Path], manifest: dict):
+    n_videos = len(course["videos"])
+    video = manifest.get("video", {})
+    vid, t0, t1 = video.get("id", ""), video.get("t_start", 0), video.get("t_end", 10**9)
+    total_anchors = 0
+    header_ts: list[int] = []
+
+    for f in files:
+        lines = f.read_text(encoding="utf-8").splitlines()
+        file_header_ts: list[int] = []
+        for ln, line in enumerate(lines, 1):
+            if BROKEN_ANCHOR_RE.search(line) and not ANCHOR_RE.search(line):
+                rep.fail("앵커형식", f"{f.name}:{ln}: 앵커 문법 오류: {line.strip()[:60]}")
+            for m in ANCHOR_RE.finditer(line):
+                total_anchors += 1
+                v, t = int(m.group(1)), int(m.group(2))
+                if not (1 <= v <= n_videos):
+                    rep.fail("앵커형식", f"{f.name}:{ln}: v={v} 범위 밖 (videos {n_videos}개)")
+                if not (t0 - 90 <= t <= t1 + 90):
+                    rep.review("앵커형식", f"{f.name}:{ln}: t={t} 가 챕터 구간 [{t0},{t1}] 밖")
+            hm = HEADER_ANCHOR_RE.match(line)
+            if hm:
+                t = int(hm.group(4))
+                file_header_ts.append(t)
+                # ▶ 독자용 링크: 헤더 다음 3줄 안
+                window = "\n".join(lines[ln : ln + 3])
+                pm = PLAY_LINK_RE.search(window)
+                if not pm:
+                    rep.review("앵커형식", f"{f.name}:{ln}: 섹션 헤더에 ▶ 타임스탬프 링크 없음")
+                else:
+                    link_id = pm.group("id1") or pm.group("id2")
+                    link_t = int(pm.group("t1") or pm.group("t2"))
+                    if vid and link_id != vid:
+                        rep.fail("앵커형식", f"{f.name}:{ln}: ▶ 링크 영상 ID 불일치 ({link_id} ≠ {vid})")
+                    if abs(link_t - t) > 5:
+                        rep.review("앵커형식", f"{f.name}:{ln}: ▶ 링크 t={link_t} ≠ 앵커 t={t}")
+        if any(b < a for a, b in zip(file_header_ts, file_header_ts[1:])):
+            rep.review("앵커형식", f"{f.name}: 섹션 앵커 시간이 단조 증가하지 않음")
+        header_ts += file_header_ts
+
+    if total_anchors == 0:
+        rep.fail("앵커형식", f"{ch} 문서에 기계 앵커가 하나도 없음")
+    if any(b < a for a, b in zip(header_ts, header_ts[1:])):
+        rep.review("앵커형식", "파일 순서 전체에서 섹션 앵커 시간이 단조 증가하지 않음")
+    return header_ts
+
+
+# ── 검사 4: provenance ─────────────────────────────────────────────────
+
+def check_provenance(rep: Report, course: dict, ch: str, files: list[Path]):
+    build = Path(course["paths"]["build"])
+    ingested_dir = build / ch / "ingested"
+    docs_srcs = set()
+    for f in files:
+        docs_srcs |= {s.strip() for s in SRC_RE.findall(f.read_text(encoding="utf-8"))}
+
+    if not ingested_dir.exists():
+        rep.info("provenance", "ingested/ 없음 — 참조 자료가 없는 챕터")
+        return
+    for ing in sorted(ingested_dir.glob("*.md")):
+        srcs = {s.strip() for s in SRC_RE.findall(ing.read_text(encoding="utf-8"))}
+        if not srcs:
+            rep.review("provenance", f"{ing.name}: 출처 주석 <!-- src: ... --> 없음")
+            continue
+        # 원 출처 기준 대조: ingested 자료의 출처가 docs 어디에도 없으면 통합 누락 의심
+        if not (srcs & docs_srcs) and not any(
+            s.split(" p.")[0] in d for s in srcs for d in docs_srcs
+        ):
+            rep.review("provenance",
+                       f"{ing.name}: 이 자료의 출처가 docs 에 반영되지 않음 (통합 누락 의심)")
+
+
+# ── 검사 5: 전사 품질 (문서 신뢰의 뿌리) ────────────────────────────────
+
+def check_transcript(rep: Report, course: dict, ch: str, manifest: dict):
+    """전사가 무너진 챕터의 notes/docs 는 근거 없는 추론 산출물이다 → FAIL."""
+    path = Path(course["paths"]["build"]) / ch / "transcript.txt"
+    if not path.exists():
+        return  # 분량 검사에서 REVIEW 처리
+    video = manifest.get("video", {})
+    dur_min = (video.get("t_end", 0) - video.get("t_start", 0)) / 60
+    if dur_min <= 0:
+        return
+    m = transcript_metrics(parse_transcript(path), dur_min)
+    violations = transcript_violations(m, course["verify"])
+    if violations:
+        rep.fail("전사품질",
+                 f"{ch} 전사 불량 ({'; '.join(violations)}) — 이 전사 기반 "
+                 "notes/docs 는 신뢰 불가, 재전사 후 재생성 필요")
+    else:
+        rep.info("전사품질",
+                 f"밀도 {m['density']:.0f}자/분, 고유율 {m['uniqueness']:.2f}, "
+                 f"최빈줄 점유율 {m['top_share']:.2f}")
+
+
+# ── 검사 6: 분량 / 커버리지 ─────────────────────────────────────────────
+
+def check_volume(rep: Report, course: dict, ch: str, manifest: dict, header_ts: list[int]):
+    build = Path(course["paths"]["build"])
+    lo, hi = course["verify"]["notes_ratio"]
+    bucket_min = course["verify"]["coverage_bucket_min"]
+
+    transcript_path = build / ch / "transcript.txt"
+    notes_path = build / ch / "notes.md"
+    if transcript_path.exists() and notes_path.exists():
+        t_chars = len(strip_ts(transcript_path.read_text(encoding="utf-8")))
+        n_chars = len(notes_path.read_text(encoding="utf-8"))
+        ratio = n_chars / max(t_chars, 1)
+        rep.info("분량", f"notes_ratio = {ratio:.2f} (기준 {lo}~{hi})")
+        if ratio < lo:
+            rep.review("분량", f"notes_ratio {ratio:.2f} < {lo} — 요약으로 퇴화 의심")
+        elif ratio > hi:
+            rep.review("분량", f"notes_ratio {ratio:.2f} > {hi} — 중복/장황 의심")
+    else:
+        rep.review("분량", "notes.md 또는 transcript.txt 없음 — 비율 검사 불가")
+
+    video = manifest.get("video", {})
+    t0, t1 = video.get("t_start", 0), video.get("t_end", 0)
+    if t1 > t0 and header_ts:
+        n_buckets = max(1, (t1 - t0 + BUCKET_SEC - 1) // BUCKET_SEC)
+        covered = {(t - t0) // BUCKET_SEC for t in header_ts if t0 <= t < t1}
+        need = min(bucket_min, n_buckets)
+        rep.info("분량", f"커버리지: {len(covered)}/{n_buckets} 버킷 (10분 단위, 최소 {need})")
+        if len(covered) < need:
+            rep.review("분량", f"커버리지 버킷 {len(covered)} < {need} — 구간 누락 의심")
+        gaps = sorted(set(range(n_buckets)) - covered)
+        if len(gaps) > n_buckets // 3:
+            rep.review("분량", f"앵커 없는 버킷 {len(gaps)}개: {gaps[:10]}")
+
+
+# ── 검사 7: 프레임 활용 ─────────────────────────────────────────────────
+
+IMG_LINK_RE = re.compile(r"!\[[^\]]*\]\(([^)\s]+)\)")
+
+
+def check_frames(rep: Report, course: dict, ch: str, files: list[Path], manifest: dict):
+    """캡처 프레임이 있는데 문서에 이미지가 하나도 없으면 시각 자료 누락 의심."""
+    frames = manifest.get("frames") or []
+    policy = course["output"].get("frame_images", "diagrams")
+    if not frames or policy == "none" or not files:
+        return
+    n_img = sum(
+        len(IMG_LINK_RE.findall(f.read_text(encoding="utf-8"))) for f in files
+    )
+    if n_img == 0:
+        rep.review("프레임활용",
+                   f"캡처 프레임 {len(frames)}개가 있으나 문서 이미지 0개 — "
+                   f"다이어그램·도표·정리 슬라이드 프레임 포함 검토 "
+                   f"(output.frame_images={policy})")
+    else:
+        rep.info("프레임활용", f"문서 이미지 {n_img}개 (프레임 {len(frames)}개 중 선별)")
+
+
+# ── 검사 8: 시크릿 ──────────────────────────────────────────────────────
+
+def check_secrets(rep: Report, course: dict, ch: str, files: list[Path]):
+    build = Path(course["paths"]["build"])
+    targets = list(files)
+    for pat in ("*.md", "*.ipynb", "*.txt", "*.json"):
+        targets += (build / ch).rglob(pat)
+    for f in targets:
+        if "frames" in f.parts or f.name == "transcript.txt":
+            continue
+        try:
+            text = f.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for name, pat in SECRET_PATTERNS:
+            for m in pat.finditer(text):
+                value = m.group(1) if m.groups() else m.group(0)
+                if PLACEHOLDER_RE.search(value):
+                    continue
+                rep.fail("시크릿", f"{f}: {name} 패턴 검출 — 유출 확인 필요")
+                break  # 파일당 패턴당 1회 보고
+
+
+# ── 메인 ────────────────────────────────────────────────────────────────
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("ch")
+    ap.add_argument("--workspace", "-C")
+    args = ap.parse_args()
+
+    ws = find_workspace(args.workspace)
+    course = load_course(ws)
+    ch = args.ch
+    build = Path(course["paths"]["build"])
+
+    manifest_path = build / ch / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+
+    rep = Report()
+    if not manifest:
+        rep.fail("계약", f"{manifest_path} 없음 — 전처리 미완료")
+    files = ch_doc_files(course, ch)
+
+    check_sources(rep, course)
+    check_split(rep, course, ch, files)
+    header_ts = check_anchors(rep, course, ch, files, manifest) or []
+    check_provenance(rep, course, ch, files)
+    check_transcript(rep, course, ch, manifest)
+    check_volume(rep, course, ch, manifest, header_ts)
+    check_frames(rep, course, ch, files, manifest)
+    check_secrets(rep, course, ch, files)
+
+    # ── 보고 ──
+    logs = build / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    result = {
+        "ch": ch,
+        "when": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "exit": rep.exit_code,
+        "items": rep.items,
+    }
+    (logs / f"verify-{ch}.json").write_text(
+        json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    reviews = [i for i in rep.items if i["level"] == "REVIEW"]
+    if reviews:
+        with open(logs / f"review-{ch}.md", "a", encoding="utf-8") as fh:
+            fh.write(f"\n## 결정론 검사 REVIEW — {result['when']}\n\n")
+            for i in reviews:
+                fh.write(f"- [{i['check']}] {i['msg']}\n")
+
+    for i in rep.items:
+        mark = {"FAIL": "✗", "REVIEW": "△", "INFO": "·"}[i["level"]]
+        print(f"{mark} [{i['level']:6}] {i['check']}: {i['msg']}")
+    verdict = {0: "PASS", 1: "REVIEW", 2: "FAIL"}[rep.exit_code]
+    print(f"\n{ch}: {verdict} (exit {rep.exit_code}) — 상세: {logs / f'verify-{ch}.json'}")
+    sys.exit(rep.exit_code)
+
+
+if __name__ == "__main__":
+    main()

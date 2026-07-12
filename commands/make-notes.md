@@ -1,0 +1,88 @@
+---
+description: transcript + frames + slide_timeline 근거로 상세 강의 노트 생성
+argument-hint: "chN"
+---
+
+# /lecture2md:make-notes $ARGUMENTS
+
+`{{paths.build}}/$ARGUMENTS/manifest.json` 을 읽어 transcript + frames +
+slide_timeline 을 근거로 `{{paths.build}}/$ARGUMENTS/notes.md` 를 생성하라.
+
+## 진입 검증 (필수)
+
+```bash
+uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" validate
+uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" get content_type
+uv run "${CLAUDE_PLUGIN_ROOT}/scripts/transcript_qa.py" $ARGUMENTS
+```
+
+manifest 가 없으면 중단하고 전처리(`preprocess.sh`)를 안내하라.
+**manifest 가 유일한 계약이다** — 프레임 파일명·디렉토리 구조를 직접 해석하지 말 것.
+
+**전사 품질 게이트 (transcript_qa.py)**:
+- **exit 2 (FAIL)**: 이 챕터의 전사는 whisper 반복 루프/누락으로 사용 불가.
+  **노트를 생성하지 말고 즉시 중단**, 재전사를 안내하라
+  (`preprocess.sh --stage transcribe --force`). 전사 없이 프레임·슬라이드만으로
+  노트를 "추론"해 만드는 것은 금지다.
+- **exit 1 (WARN)**: 보고된 손상 윈도우 구간은 노트 생성 대상에서 제외하고,
+  해당 위치에 `> ⚠ 전사 손상 구간 (h:mm:ss ~ h:mm:ss) — 재전사 필요` 블록만
+  남겨라. 나머지 구간은 정상 진행.
+
+## 절차
+
+1. **컨텍스트 예산**: 챕터를 30분 서브챕터로 나눠 순차 처리한다.
+   서브챕터 간 이월은 "지금까지 생성된 섹션 헤더 목록"만 — 본문 이월 금지.
+2. **슬라이드 복원**: manifest `slide_timeline` 이 있으면 해당 구간의
+   슬라이드 내용은 **ingested/ 의 pdf 원문이 정본**이고 프레임 OCR 은 보조다
+   (화질·OCR 오류 원천 제거). 강사가 말로만 보충한 내용은 **"🎙 구술 보충"**
+   으로 구분 표기하라.
+3. **content_type 분기** — 해당 참조 문서를 먼저 읽고 따르라:
+   - `code` → `${CLAUDE_PLUGIN_ROOT}/skills/lecture2md/references/code.md`
+   - `theory` → `${CLAUDE_PLUGIN_ROOT}/skills/lecture2md/references/theory.md`
+   - `mixed` → `${CLAUDE_PLUGIN_ROOT}/skills/lecture2md/references/mixed.md`
+4. **프레임 이미지 포함** (`output.frame_images` 정책, 기본 diagrams):
+   섹션별로 manifest `frames` 중 해당 시간 구간의 프레임을 검토한다.
+   - **1차 선별은 manifest `frames[].kind` 로** (전처리가 결정론 분류):
+     `code` → 텍스트 전사 대상(이미지 금지), `slide` → pdf 정본 우선
+     (2번 규칙) 구간이므로 제외, **`unknown` 만 이미지 후보**다.
+     후보는 OCR 텍스트(짧은 라벨·구조어·표 형태 여부)로 추린 뒤, 남은
+     것만 Read 도구로 직접 열어 확인한다 (전 프레임 열람 금지 — 비용).
+   - **채택 기준**: 산문만으로 전달이 손실되는 시각 구조(도표, UML,
+     아키텍처 다이어그램, 비교표, 판서, 정리 슬라이드). 정책이 `all` 이면
+     코드 화면을 제외한 대표 슬라이드 전부, `none` 이면 이 단계 생략.
+   - **포함 방법**: 프레임을 `{{paths.assets}}/frames/chN/t<초>.jpg` 로
+     복사하고 본문에 링크 + provenance:
+     ```markdown
+     ![아키텍처 다이어그램: Agent 실행 루프](assets/frames/ch3/t7420.jpg)
+     <!-- src: frame v=1 t=7420 -->
+     ```
+     캡션에는 이미지가 말하는 바를 요약하고, 본문에도 산문으로 서술한다
+     (이미지 없이도 읽히게). 같은 슬라이드의 유사 프레임은 대표 1장만.
+   - slide_timeline 으로 pdf 페이지가 정렬된 구간은 pdf 정본 우선(2번 규칙)
+     — 프레임 이미지는 pdf 에 없는 판서·데모 화면에만 쓴다.
+   - 링크 경로는 최종 docs/ 기준 상대경로다 — build/chN/notes.md 에서 보면
+     깨져 보이는 것이 정상이며 merge 후 유효해진다.
+5. **요약 금지 — 상세 서술.** 목표 분량: notes 글자수 / transcript 글자수 =
+   `verify.notes_ratio` 범위 (기본 0.5~0.7). 강사의 진행 순서(타임스탬프 순)를
+   골격으로 유지한다.
+   **단, 근거 우선이 분량보다 우선한다**: transcript·frames·ingested 에 없는
+   내용을 지어내 분량을 채우지 말 것. 근거가 부족한 구간은 짧게 쓰고 그
+   사실을 표기하는 것이 정답이다.
+6. **앵커 (§4.1)**: 각 섹션(H2/H3) 헤더 **라인 말미**에 기계 앵커, 다음 줄에
+   독자용 ▶ 링크:
+   ```markdown
+   ## 2.3 Lifecycle Management <!-- v=1 t=3734 -->
+   [▶ 1:02:14](https://youtu.be/VIDEO_ID?t=3734)
+   ```
+   - v 는 manifest `video.index`, t 는 정수 초 (영상 절대 타임라인).
+   - 단일 영상이라도 `v=1` 생략 금지. VIDEO_ID 는 manifest `video.id`.
+7. **슬러그 고정 (§4.4)**: 노트 생성/수정 후 반드시 실행:
+   ```bash
+   uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" sections-sync $ARGUMENTS
+   ```
+   재실행 시 기존 슬러그가 재사용된다(문서 간 링크 불변).
+
+## 완료 보고
+
+섹션 수, notes_ratio 실측값, 🎙 구술 보충 블록 수, 사용한 슬라이드
+페이지 범위를 보고하라.

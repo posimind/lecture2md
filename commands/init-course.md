@@ -1,0 +1,64 @@
+---
+description: 강좌 워크스페이스 초기화 — 골격 생성, 영상 메타 조회, materials 초안 제안
+argument-hint: "<YouTube URL> [워크스페이스 경로]"
+---
+
+# /lecture2md:init-course $ARGUMENTS
+
+강좌 하나를 처리할 **워크스페이스를 인스턴스화**한다. 인자: 영상 URL (필수),
+워크스페이스 경로 (생략 시 사용자에게 확인 — 플러그인 저장소 밖이어야 한다).
+
+## 절차
+
+1. **골격 생성** — 워크스페이스 디렉토리에:
+   - `${CLAUDE_PLUGIN_ROOT}/templates/course.yaml` → `course.yaml` 복사
+   - `${CLAUDE_PLUGIN_ROOT}/templates/CLAUDE.md` → `CLAUDE.md` 복사
+   - `${CLAUDE_PLUGIN_ROOT}/templates/gitignore` → `.gitignore` 복사
+   - `${CLAUDE_PLUGIN_ROOT}/templates/settings.json` → `.claude/settings.json` 복사
+     — 파이프라인의 uv run/uvx 호출이 승인 게이트에 막히지 않게 하는
+     허용 규칙이다. **어떤 규칙이 추가되는지 사용자에게 보여주고 동의를
+     받은 뒤 복사하라** (권한 확장이므로 무단 적용 금지)
+   - 디렉토리: `sources/{slides,notebooks,samples,notes,env}` `build/` `docs/assets/`
+
+2. **영상 메타데이터 조회** — `yt-dlp -J --no-playlist <URL>` (미설치면 `uvx yt-dlp`)
+   결과에서 다음을 추출해 course.yaml 초안에 기입:
+   - `title` → course.yaml `title`
+   - `duration` (초) — 사용자에게 시·분으로 보고
+   - `chapters` 유무 — 있으면 개수 보고 (챕터 자동 결정 1순위 §7.2)
+   - 자막(`subtitles`, 자동자막 제외) 유무·언어 보고 — 있으면 전사 생략 가능
+   - `videos:` 목록의 `url` 기입
+
+3. **자료 배치 안내 후 스캔** — 사용자에게 보유 자료(pdf 슬라이드, ipynb,
+   샘플 코드, 보조 md, 데이터)를 `sources/` 하위에 배치하라고 안내한다.
+   배치 완료를 확인받은 뒤 `sources/` 를 스캔해 **materials 초안**을 제안:
+   - 파일 확장자로 `kind` 추정 (pdf/notebook/code/md/dataset)
+   - `role` 제안: 슬라이드·문서·코드 → `reference`, 빈칸 ipynb → `fill`
+     (셀에 `TODO`/`빈칸`/`___` 패턴이 있으면 fill 후보), 데이터 → `asset`
+   - `map` 제안: 파일명에 ch 번호가 있으면 `by_filename`, 슬라이드 pdf 는
+     `by_toc`, 그 외 `manual` (+ `chapter_map` 골격)
+   - 제안을 사용자에게 보여주고 확정 후 course.yaml `materials:` 에 기입
+
+4. **출력 정책 초기값 제안** — 영상 길이·챕터 수 기반:
+   - 챕터당 평균 90분 초과 → `split: section` 권고 (기본값 유지)
+   - 챕터 수 자체가 적고 짧으면 `split: chapter` 도 가능함을 안내
+   - `content_type` 을 사용자에게 질문 (code | theory | mixed)
+
+5. **검증 및 전처리 안내** — 다음을 실행해 결과를 보여준다:
+   ```bash
+   uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" -C <워크스페이스> validate
+   bash "${CLAUDE_PLUGIN_ROOT}/scripts/check_tools.sh"
+   ```
+   그리고 전처리는 **세션 안에서 동기 실행하지 말고** 터미널 실행을 안내:
+   ```bash
+   cd <워크스페이스> && bash "${CLAUDE_PLUGIN_ROOT}/scripts/preprocess.sh" all
+   ```
+   (다운로드·전사에 수십 분~수 시간 소요. 챕터 자동 결정이 실패하면 exit 3
+   과 함께 `build/chapters.proposed.json` 검토 → `preprocess.sh chapters --confirm`
+   안내가 출력됨)
+
+## 규율
+
+- sources/ 는 이후 파이프라인이 절대 수정하지 않는 읽기 전용 입력이다.
+- 경로를 하드코딩하지 말 것 — 모든 경로는 course.yaml `paths:` 가 정본.
+- 연령 제한·멤버십 영상은 fetch 실패 시 쿠키 인증 안내가 나온다는 점을
+  사용자에게 미리 알려라 (§7.3).

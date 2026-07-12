@@ -1,0 +1,10 @@
+# python
+__pycache__/
+*.pyc
+.venv/
+
+# 테스트 임시 산출물
+tests/.tmp/
+
+# OS
+.DS_Store

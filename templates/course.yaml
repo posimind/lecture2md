@@ -1,0 +1,80 @@
+# lecture2md 강좌 프로파일 — 강좌별 차이는 전부 이 파일에 수렴한다.
+# 스키마 문서: 플러그인 저장소 .claude/plan/lecture2md-workspace-plan.md §5
+schema_version: 1
+title: "<강좌 제목>"
+language: ko
+
+# ── 영상 (복수 영상/플레이리스트를 스키마로 수용, 구현은 단일 영상 우선) ──
+videos:
+  - url: "<https://youtu.be/VIDEO_ID>"   # index 1 (앵커의 v=1)
+# playlist: "https://youtube.com/playlist?list=..."   # 추후 확장 슬롯
+
+# ── 경로 (상대/절대·외부 스토리지 모두 허용) ─────────────────────────
+paths:
+  sources: sources/            # 원자료 (읽기 전용 — 파이프라인이 절대 수정 안 함)
+  build:   build/              # 중간물 (재생성 가능 — .gitignore 대상)
+  docs:    docs/               # 최종 markdown 산출물
+  assets:  docs/assets/        # 문서가 참조하는 이미지·원본 사본
+
+# ── 전사 / 챕터 / 캡처 ──────────────────────────────────────────────
+transcript:
+  source: auto                 # auto: 공식 자막 우선, 없으면 whisper
+  whisper_model: mlx-community/whisper-large-v3-turbo
+domain_glossary: []            # 도메인 용어 표기 고정 (예: [AUTOSAR, ara::com])
+chapters: auto                 # auto: ①YouTube챕터 ②pdf목차 ③LLM제안+사용자확정
+                               # 수동: [{title: "...", t_start: 0}, ...]
+content_type: mixed            # code | theory | mixed — make-notes 절차 분기
+capture:
+  tool: crv                    # 미설치/실패 시 alt(scenedetect+phash) 자동 폴백
+  min_gap_sec: 2               # 캡처 프레임 간 최소 간격
+  dedup: phash                 # 유사 프레임 제거 방식
+align:
+  threshold: 0.55              # 슬라이드↔프레임 정렬 유사도 임계치
+
+# ── 자료 (role 로 처리 방식 선언) ───────────────────────────────────
+# role: reference(문서에 통합) | fill(빈칸 채우기) | asset(링크만)
+# map:  by_toc(pdf 목차·정렬) | by_filename(파일명 chN) | manual(chapter_map)
+materials: []
+# materials:
+#   - kind: pdf
+#     path: sources/slides/*.pdf
+#     role: reference
+#     map: by_toc
+#   - kind: notebook
+#     path: sources/notebooks/ch*.ipynb
+#     role: fill
+#     map: by_filename
+#   - kind: code
+#     path: "sources/samples/**/*.{cpp,hpp,rs}"
+#     role: reference
+#     map: manual
+#     chapter_map: {ch2: ["samples/ipc/*"], ch4: ["samples/em/*"]}
+#   - kind: md
+#     path: sources/notes/*.md
+#     role: reference
+#     map: by_filename
+#   - kind: dataset
+#     path: sources/data/*.csv
+#     role: asset
+env_manifest: sources/env/requirements.txt
+
+# ── 출력 분할 정책 ─────────────────────────────────────────────────
+output:
+  split: section               # chapter: 챕터당 1파일 | section: 섹션 단위 분할
+  max_chars_per_file: 60000    # 초과 시 가장 가까운 섹션 경계에서 분할
+  filename: "{ch}-{nn}-{slug}.md"   # 예: ch1-02-lifecycle-management.md
+  index: true                  # docs/index.md 목차 + 각 파일 prev/next 링크
+  toc_depth: 2
+  frame_images: diagrams       # 다이어그램·판서만 이미지, 코드는 텍스트 (§10.3)
+
+# ── 모델 라우팅 (ch1 파일럿 실측 후 조정) ────────────────────────────
+models:
+  make-notes: high
+  merge: high
+  ingest: low
+  verify: low
+# model_aliases: {high: opus, low: sonnet}   # 필요 시 실제 모델명으로 재정의
+
+verify:
+  notes_ratio: [0.5, 0.7]      # notes 글자수 / transcript 글자수 허용 범위
+  coverage_bucket_min: 5       # 10분 버킷 기준 최소 커버 버킷 수

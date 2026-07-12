@@ -1,0 +1,16 @@
+# lecture2md 워크스페이스 — build/ 는 전부 재생성 가능한 중간물
+build/
+
+# 실습 환경·시크릿 (.env 는 sources 밖 관리가 원칙이지만 이중 방어)
+.env
+.env.*
+*.venv/
+.venv/
+
+# 대용량 원자료는 LFS 또는 외부 경로 사용 — 실수 방지
+sources/**/*.mp4
+sources/**/*.webm
+sources/**/*.mkv
+
+# OS
+.DS_Store
