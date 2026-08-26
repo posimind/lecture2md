@@ -5,9 +5,9 @@ ipynb, 샘플 코드, md)를 **통합**하여, 분할·네비게이션·타임�
 상세 markdown 강의 문서 세트를 생성하는 **Claude Code 플러그인**.
 
 ```
-YouTube 영상 ──▶ 전처리(전사+프레임+정렬) ─┐
-sources/ 자료 ──▶ /ingest (정규화 md) ─────┤
-실습 빈칸    ──▶ /fill-materials (영상 근거로 채움 → 정규화 md) ─┼──▶ /make-notes ──▶ /merge ──▶ docs/
+YouTube 영상 ──▶ 전처리(전사+프레임+정렬) ──────────────────┐
+sources/ 자료 ──▶ /ingest (정규화 md) ──────────────────────┼──▶ /make-notes ──▶ /merge ──▶ docs/
+실습 빈칸    ──▶ /fill-materials (영상 근거로 채움 → 정규화 md) ┘
 ```
 
 설계 원칙·인터페이스 계약 전문: [.claude/plan/lecture2md-workspace-plan.md](.claude/plan/lecture2md-workspace-plan.md)

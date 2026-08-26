@@ -27,6 +27,7 @@ uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" materials --ch $ARGUMENTS --ro
 - **원본 불변**: 원본은 `sources/` 에서 읽기만 하고, 결과는
   `{{paths.build}}/$ARGUMENTS/` 에 쓴다. 예:
   `sources/notebooks/ch1.ipynb` → `build/ch1/practice_filled.ipynb`
+  (한 챕터에 fill 자료가 여럿이면 `practice_filled-<원본stem>.<ext>`)
 - **근거**: `{{paths.build}}/$ARGUMENTS/manifest.json` 의 transcript 와
   frames(코드 화면 OCR)에서 강사가 실제로 작성/실행한 코드를 근거로 채운다.
   영상에 등장하지 않는 빈칸은 강의 맥락에 맞게 채우되

@@ -53,9 +53,9 @@
 **데이터 흐름 (3원 통합)**
 
 ```
-YouTube 영상 ──▶ 전처리(전사+프레임+정렬) ─┐
-sources/ 자료 ──▶ /ingest (정규화 md) ─────┤
-실습 빈칸    ──▶ /fill-materials (영상 근거로 채움 → 정규화 md) ─┼──▶ /make-notes ──▶ /merge ──▶ docs/
+YouTube 영상 ──▶ 전처리(전사+프레임+정렬) ──────────────────┐
+sources/ 자료 ──▶ /ingest (정규화 md) ──────────────────────┼──▶ /make-notes ──▶ /merge ──▶ docs/
+실습 빈칸    ──▶ /fill-materials (영상 근거로 채움 → 정규화 md) ┘
 ```
 
 ---

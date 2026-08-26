@@ -12,9 +12,12 @@ uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" validate
 uv run "${CLAUDE_PLUGIN_ROOT}/scripts/verify_checks.py" $ARGUMENTS
 ```
 
-검사 항목: 원본불변 / 분할무결성 / 앵커형식 / provenance / 분량·커버리지 / 시크릿.
+검사 항목: 원본불변 / 분할무결성(과분할 포함) / 앵커형식 / provenance / 전사품질 /
+분량·커버리지 / 프레임활용 / 시크릿 / 하드랩 / 실습완성.
 - **exit 2 (FAIL)**: 결과를 보고하고 **2단으로 진행하지 말라.** 원인별 수정
-  주체를 안내 (문서 결함 → `/lecture2md:merge` 재실행, 원본 오염 → 사용자 확인).
+  주체를 안내 (문서 결함·하드랩·과분할 → `/lecture2md:merge` 재실행,
+  실습완성 → `/lecture2md:fill-materials` 후 make-notes·merge 재실행,
+  원본 오염 → 사용자 확인).
 - **exit 1 (REVIEW)**: `build/logs/review-$ARGUMENTS.md` 에 누적됨을 보고하고 2단 진행.
 - **exit 0 (PASS)**: 2단 진행.
 

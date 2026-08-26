@@ -28,7 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from l2m import die, find_workspace, load_course  # noqa: E402
 
-COMMANDS = ["ingest", "make-notes", "fill-materials", "merge", "verify"]
+COMMANDS = ["ingest", "fill-materials", "make-notes", "merge", "verify"]
 
 
 def costs_path(course: dict) -> Path:

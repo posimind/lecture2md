@@ -136,11 +136,14 @@ def check_split(rep: Report, course: dict, ch: str, files: list[Path]):
     split = course["output"].get("split", "chapter")
     max_chars = course["output"].get("max_chars_per_file", 60000)
     total_chars = sum(len(f.read_text(encoding="utf-8")) for f in files)
-    if split == "chapter" and len(files) > 1 and total_chars <= max_chars:
-        rep.fail("분할무결성",
-                 f"{ch}: split=chapter 인데 {len(files)}개 파일로 분할됨 "
-                 f"(총 {total_chars:,}자 ≤ max_chars_per_file {max_chars:,}) — "
-                 f"챕터당 1파일로 합칠 것")
+    if split == "chapter" and len(files) > 1:
+        # H2 경계가 균등하지 않으므로 필요 조각 수 + 1 까지는 허용
+        allowed = 1 if total_chars <= max_chars else -(-total_chars // max_chars) + 1
+        if len(files) > allowed:
+            rep.fail("분할무결성",
+                     f"{ch}: split=chapter 인데 {len(files)}개 파일로 분할됨 "
+                     f"(총 {total_chars:,}자, max_chars_per_file {max_chars:,} 기준 "
+                     f"최대 {allowed}개) — 크기 초과분만 H2 경계에서 나눌 것")
 
     names = {f.name for f in files} | {"index.md"}
     for f in files:
@@ -354,7 +357,8 @@ FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
 # 이 표지로 시작하는 줄은 구조(헤더·리스트·표·주석·이미지·링크·HTML)이지
 # 문단 이어쓰기가 아니다.
 BLOCK_MARKER_RE = re.compile(
-    r"^\s*(?:#{1,6}\s|[-*+]\s|\d+[.)]\s|\||<!--|!\[|\[|<[A-Za-z/]|-{3,}$|={3,}$)")
+    r"^\s*(?:#{1,6}\s|[-*+]\s|\d+[.)]\s|\||<!--|!\[|\[|<[A-Za-z/]|\$\$|-{3,}$|={3,}$)")
+MATH_FENCE = "$$"
 QUOTE_RE = re.compile(r"^\s*>\s?(.*)$")
 
 
@@ -376,8 +380,9 @@ def is_wrapped(cur: str, prev: str) -> bool:
         return False                      # 인용 블록 안의 문단 경계
     if BLOCK_MARKER_RE.match(cur) or QUOTE_RE.match(cur):
         return False                      # 구조 줄
-    if prev.lstrip().startswith(("#", "<!--", "![", "|")) or prev.rstrip().endswith("-->"):
-        return False                      # 단독 블록(헤더·주석·이미지·표) 다음 줄
+    if (prev.lstrip().startswith(("#", "<!--", "![", "|", "[", "<", "$$"))
+            or prev.rstrip().endswith(("-->", "$$"))):
+        return False                      # 단독 블록(헤더·주석·이미지·표·링크·수식) 다음 줄
     return True
 
 
@@ -388,13 +393,16 @@ def wrapped_lines(text: str) -> list[tuple[int, str]]:
     임의 줄바꿈이다. 리스트 항목의 hanging indent 이어쓰기도 같은 위반.
     """
     lines = text.splitlines()
-    fence = False
+    fence = math = False
     hits: list[tuple[int, str]] = []
     for i, line in enumerate(lines):
         if FENCE_RE.match(line):
             fence = not fence
             continue
-        if fence or i == 0 or FENCE_RE.match(lines[i - 1]):
+        if line.strip() == MATH_FENCE:      # 여러 줄 $$ … $$ 블록
+            math = not math
+            continue
+        if fence or math or i == 0 or FENCE_RE.match(lines[i - 1]):
             continue
         if is_wrapped(line, lines[i - 1]):
             hits.append((i + 1, line.strip()))
@@ -426,11 +434,11 @@ def check_filled(rep: Report, course: dict, ch: str, files: list[Path], ws: Path
     빈칸 자료를 채우기만 하고 링크로 걸어 두면 문서는 여전히 OCR 로 복원한
     코드를 싣게 된다 — 완성 자료를 만든 의미가 사라지므로 FAIL 로 막는다.
     """
-    fills = resolve_materials(ws, course, ch, "fill")
+    fills = [m for m in resolve_materials(ws, course, ch, "fill") if m["chapter"] == ch]
     if not fills:
         return
     build = Path(course["paths"]["build"])
-    filled = sorted((build / ch).glob("practice_filled.*"))
+    filled = sorted((build / ch).glob("practice_filled*"))
     if not filled:
         rep.fail("실습완성",
                  f"role=fill 자료 {len(fills)}개가 있으나 practice_filled.* 없음 — "

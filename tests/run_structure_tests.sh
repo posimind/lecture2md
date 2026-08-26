@@ -185,6 +185,19 @@ p.write_text(p.read_text().replace(
 EOF
 expect 2 "문단 중간 줄바꿈 검출"        uv run --quiet "$VERIFY" ch1 --workspace "$WS"
 
+echo "[12b] 하드랩 오탐 방지 — ▶ 링크 직후 문단·수식 블록은 PASS(0)"
+fresh nowrapfp
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "docs" / "ch1-01-overview.md"
+t = p.read_text()
+t = t.replace("[▶ 0:30](https://youtu.be/FIXTURE0001?t=30)\n\n",
+              "[▶ 0:30](https://youtu.be/FIXTURE0001?t=30)\n링크 바로 아래 문단은 새 문단이다.\n\n")
+t += "\n수식 블록:\n\n$$\nE = mc^2\n\\sum_i x_i\n$$\n"
+p.write_text(t)
+EOF
+expect 0 "링크 직후 문단·수식 블록 오탐 없음" uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+
 echo "[13] split=chapter 과분할 → FAIL(2)"
 fresh oversplit
 python3 - "$WS" <<'EOF'
@@ -193,6 +206,15 @@ p = pathlib.Path(sys.argv[1]) / "course.yaml"
 p.write_text(p.read_text().replace("split: section", "split: chapter"))
 EOF
 expect 2 "챕터당 1파일 위반 검출"       uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+
+echo "[13b] split=chapter + 상한 초과 → 크기 분할은 허용 PASS(0)"
+fresh sizesplit
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "course.yaml"
+p.write_text(p.read_text().replace("split: section", "split: chapter\n  max_chars_per_file: 300"))
+EOF
+expect 0 "상한 초과 챕터의 2파일 분할 허용"  uv run --quiet "$VERIFY" ch1 --workspace "$WS"
 
 echo "[14] role=fill 인데 practice_filled 없음 → FAIL(2)"
 fresh nofill
