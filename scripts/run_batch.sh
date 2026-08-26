@@ -4,7 +4,7 @@
 # 사용: run_batch.sh <ch_from> <ch_to> [--yes]   예: run_batch.sh ch2 ch7
 #   --yes: 확인 프롬프트 생략 (headless/자동화용)
 #
-# 챕터마다 ingest → make-notes → fill-materials → merge → verify 순으로
+# 챕터마다 ingest → fill-materials → make-notes → merge → verify 순으로
 # `claude -p` 를 호출한다. 완료 단계는 state.json 으로 스킵(중단 후 재개 가능).
 # verify 게이트: FAIL(2) → 배치 중단 / REVIEW(1) → build/logs/review-chN.md 누적 후 계속.
 set -euo pipefail
@@ -28,7 +28,7 @@ BUILD="$(L2M get paths.build)"
 LOGS="$BUILD/logs"
 mkdir -p "$LOGS"
 
-COMMANDS=(ingest make-notes fill-materials merge verify)
+COMMANDS=(ingest fill-materials make-notes merge verify)
 
 # ch1 파일럿 완료 확인 (§9: 파일럿 실측 → 비용 추정 후 배치 착수)
 # 근거는 verify_checks.py 가 남기는 build/logs/verify-ch1.json (exit 0|1) —

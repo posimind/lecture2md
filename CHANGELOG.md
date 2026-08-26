@@ -5,6 +5,21 @@ course.yaml `schema_version` 을 올릴 때는 반드시 여기에 마이그레�
 
 ## Unreleased
 
+- **빈칸 실습 자료 완성본이 문서 본문이 되도록 경로 연결**: 지금까지는 채우기만
+  하고 끝났다 — `fill-materials` 가 `make-notes` **뒤에** 있어 노트가 코드 블록을
+  쓸 때 완성본이 존재하지 않았고, `role: fill` 자료는 ingest 대상도 아니어서
+  정규화 md 가 없었으며, merge 는 완성본을 **링크로만** 걸었다. 결과적으로 문서의
+  코드는 프레임 OCR 로 복원한 것이고 완성 자료는 쓰이지 않았다.
+  - 파이프라인 순서: `ingest → fill-materials → make-notes → merge → verify`
+    (`run_batch.sh`, README·CLAUDE.md·계획서 흐름도 전부 갱신)
+  - `fill-materials` 가 채운 결과를 `ingested/notebook-<stem>.md` 로도 내보낸다 —
+    하류는 reference/fill 경로를 구분하지 않고 정본으로 소비
+  - `references/code.md` 코드 복원 근거 우선순위: ingested 정본(완성본 포함) ①,
+    프레임 OCR ②. make-notes 2번 단계도 "정본 자료 복원(슬라이드·실습 코드)"로 확장
+  - `merge` 는 완성 실습을 **코드 블록으로 본문 통합** + 파일 링크 병기
+  - verify: `실습완성` 검사 신설 — role=fill 인데 practice_filled 없음 / 정규화
+    md 없음 / docs 본문 미통합(링크만)을 각각 FAIL. 회귀 테스트 3건 추가
+
 - **출력 기본값을 챕터당 1파일로**: `output.split` 기본값 `section` → `chapter`
   (`l2m.py`, `templates/course.yaml`). 섹션마다 파일을 쪼개면 한 챕터를 읽는 데
   링크를 계속 오가야 하고 검색·앵커 참조가 흩어진다. 파일을 나누는 유일한

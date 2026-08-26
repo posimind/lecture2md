@@ -13,8 +13,8 @@
 ```
 preprocess.sh all          # 터미널에서 — 다운로드·전사·정렬 (세션 밖, 장시간)
 /lecture2md:ingest chN     # 참조 자료 정규화 → build/chN/ingested/
+/lecture2md:fill-materials chN  # 빈칸 실습을 영상 근거로 채움 → ingested/ (없으면 스킵)
 /lecture2md:make-notes chN # 강의 노트 생성 → build/chN/notes.md
-/lecture2md:fill-materials chN  # 빈칸 실습 채우기 (fill 자료 없으면 스킵)
 /lecture2md:merge chN      # 3원 병합 + 분할 → docs/
 /lecture2md:verify chN     # 결정론 검사 + LLM 의미 검사
 ```

@@ -6,7 +6,10 @@ argument-hint: "chN"
 # /lecture2md:make-notes $ARGUMENTS
 
 `{{paths.build}}/$ARGUMENTS/manifest.json` 을 읽어 transcript + frames +
-slide_timeline 을 근거로 `{{paths.build}}/$ARGUMENTS/notes.md` 를 생성하라.
+slide_timeline + `ingested/*.md`(정규화된 참조·완성 실습 자료)를 근거로
+`{{paths.build}}/$ARGUMENTS/notes.md` 를 생성하라.
+
+선행 커맨드: `ingest` → `fill-materials` → **make-notes** → `merge` → `verify`.
 
 ## 진입 검증 (필수)
 
@@ -32,10 +35,15 @@ manifest 가 없으면 중단하고 전처리(`preprocess.sh`)를 안내하라.
 
 1. **컨텍스트 예산**: 챕터를 30분 서브챕터로 나눠 순차 처리한다.
    서브챕터 간 이월은 "지금까지 생성된 섹션 헤더 목록"만 — 본문 이월 금지.
-2. **슬라이드 복원**: manifest `slide_timeline` 이 있으면 해당 구간의
-   슬라이드 내용은 **ingested/ 의 pdf 원문이 정본**이고 프레임 OCR 은 보조다
-   (화질·OCR 오류 원천 제거). 강사가 말로만 보충한 내용은 **"🎙 구술 보충"**
-   으로 구분 표기하라.
+2. **정본 자료 복원 (슬라이드·실습 코드)**: `ingested/` 가 정본이고 프레임 OCR 은
+   보조다 (화질·OCR 오류 원천 제거).
+   - 슬라이드: manifest `slide_timeline` 이 있으면 해당 구간은 **ingested/ 의
+     pdf 원문이 정본**이다.
+   - 실습 코드: `ingested/notebook-*.md` · `code-*.md` 가 정본이다. 빈칸 실습
+     자료는 `/fill-materials` 가 **이 커맨드보다 먼저** 영상 근거로 채워
+     `ingested/` 에 내보낸다 — 그 챕터에서 OCR 로 코드를 복원하고 있다면
+     fill-materials 산출물을 놓친 것이니 중단하고 확인하라.
+   - 강사가 말로만 보충한 내용은 **"🎙 구술 보충"** 으로 구분 표기하라.
 3. **content_type 분기** — 해당 참조 문서를 먼저 읽고 따르라:
    - `code` → `${CLAUDE_PLUGIN_ROOT}/skills/lecture2md/references/code.md`
    - `theory` → `${CLAUDE_PLUGIN_ROOT}/skills/lecture2md/references/theory.md`

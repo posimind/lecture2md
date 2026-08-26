@@ -5,7 +5,8 @@
 # ///
 """결정론 검증 (§8.6 1단) — 기계로 검사 가능한 것은 전부 여기서.
 
-검사: 원본불변 / 분할무결성 / 앵커형식 / provenance / 분량·커버리지 / 시크릿 / 하드랩
+검사: 원본불변 / 분할무결성 / 앵커형식 / provenance / 분량·커버리지 / 시크릿
+      / 하드랩 / 실습완성
 exit code: PASS(0) / REVIEW(1) / FAIL(2)  — run_batch.sh 의 게이트.
 
 결과는 build/logs/verify-chN.json 에 기록하고, REVIEW 항목은
@@ -30,6 +31,7 @@ from l2m import (  # noqa: E402
     iter_files,
     load_course,
     parse_transcript,
+    resolve_materials,
     sha256_file,
     transcript_metrics,
     transcript_violations,
@@ -416,6 +418,48 @@ def check_wrap(rep: Report, course: dict, ch: str, files: list[Path]):
         rep.info("하드랩", "문단 중간 줄바꿈 없음")
 
 
+# ── 검사 10: 실습 자료 완성·통합 ────────────────────────────────────────
+
+def check_filled(rep: Report, course: dict, ch: str, files: list[Path], ws: Path):
+    """role=fill 자료는 영상 근거로 채워져(§8.4) docs **본문**에 들어가야 한다.
+
+    빈칸 자료를 채우기만 하고 링크로 걸어 두면 문서는 여전히 OCR 로 복원한
+    코드를 싣게 된다 — 완성 자료를 만든 의미가 사라지므로 FAIL 로 막는다.
+    """
+    fills = resolve_materials(ws, course, ch, "fill")
+    if not fills:
+        return
+    build = Path(course["paths"]["build"])
+    filled = sorted((build / ch).glob("practice_filled.*"))
+    if not filled:
+        rep.fail("실습완성",
+                 f"role=fill 자료 {len(fills)}개가 있으나 practice_filled.* 없음 — "
+                 f"/lecture2md:fill-materials {ch} 미실행")
+        return
+
+    names = {Path(m["file"]).name for m in fills}
+    ingested = build / ch / "ingested"
+    wanted = {f"{kind}-{Path(n).stem}.md" for n in names for kind in ("notebook", "code")}
+    norm = [f for f in (ingested.glob("*.md") if ingested.exists() else [])
+            if f.name in wanted]
+    if not norm:
+        rep.fail("실습완성",
+                 f"완성본의 정규화 md 없음 ({', '.join(sorted(names))}) — "
+                 f"fill-materials 가 ingested/notebook-<stem>.md 를 내보내야 "
+                 f"make-notes·merge 가 정본으로 소비한다")
+
+    docs_srcs = set()
+    for f in files:
+        docs_srcs |= {s.strip() for s in SRC_RE.findall(f.read_text(encoding="utf-8"))}
+    if not any(n in d for n in names for d in docs_srcs):
+        rep.fail("실습완성",
+                 f"완성된 실습 자료가 docs 본문에 통합되지 않음 "
+                 f"({', '.join(sorted(names))}) — 링크만으로는 부족하다: "
+                 f"코드 블록 + <!-- src: ... --> 로 통합할 것")
+    else:
+        rep.info("실습완성", f"실습 자료 {len(names)}개 본문 통합 확인")
+
+
 # ── 메인 ────────────────────────────────────────────────────────────────
 
 def main():
@@ -446,6 +490,7 @@ def main():
     check_frames(rep, course, ch, files, manifest)
     check_secrets(rep, course, ch, files)
     check_wrap(rep, course, ch, files)
+    check_filled(rep, course, ch, files, ws)
 
     # ── 보고 ──
     logs = build / "logs"

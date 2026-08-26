@@ -129,6 +129,29 @@ def make_build(ws: Path):
     notes = head + fill(body_each) + mid + fill(body_each) + tail + fill(body_each) + "\n"
     write(build / "notes.md", notes)
 
+    # fill-materials 산출: 영상 근거로 채운 실습 + 정규화 md (§8.4)
+    import nbformat
+    filled = nbformat.v4.new_notebook()
+    filled.cells = [
+        nbformat.v4.new_markdown_cell("# 실습 ch1"),
+        nbformat.v4.new_code_cell(
+            "# <!-- v=1 t=700 --> 강사 구현 (11:40)\nrun_pipeline(stage='align')"),
+    ]
+    (build / "practice_filled.ipynb").parent.mkdir(parents=True, exist_ok=True)
+    nbformat.write(filled, build / "practice_filled.ipynb")
+
+    write(build / "ingested" / "notebook-ch1.md", """\
+# notebook-ch1
+
+## cell.1 <!-- src: notebooks/ch1.ipynb cell.1 -->
+# 실습 ch1
+
+## cell.2 <!-- src: notebooks/ch1.ipynb cell.2 -->
+```python
+run_pipeline(stage='align')
+```
+""")
+
     write(build / "ingested" / "slides-ch1.md", """\
 # slides-ch1
 
@@ -208,6 +231,13 @@ def make_docs(ws: Path):
 - anchors
 
 정렬과 앵커 계약의 세부를 다룬다.
+
+강사가 채운 실습 셀은 정렬 단계를 직접 호출한다.
+
+```python
+run_pipeline(stage='align')
+```
+<!-- src: notebooks/ch1.ipynb cell.2 -->
 
 ## 마무리 Wrap Up <!-- v=1 t=1300 -->
 [▶ 21:40](https://youtu.be/{VIDEO_ID}?t=1300)

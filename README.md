@@ -6,8 +6,8 @@ ipynb, 샘플 코드, md)를 **통합**하여, 분할·네비게이션·타임�
 
 ```
 YouTube 영상 ──▶ 전처리(전사+프레임+정렬) ─┐
-sources/ 자료 ──▶ /ingest (정규화 md) ─────┼──▶ /merge ──▶ docs/ (분할·색인)
-실습 빈칸    ──▶ /fill-materials ──────────┘
+sources/ 자료 ──▶ /ingest (정규화 md) ─────┤
+실습 빈칸    ──▶ /fill-materials (영상 근거로 채움 → 정규화 md) ─┼──▶ /make-notes ──▶ /merge ──▶ docs/
 ```
 
 설계 원칙·인터페이스 계약 전문: [.claude/plan/lecture2md-workspace-plan.md](.claude/plan/lecture2md-workspace-plan.md)
@@ -63,7 +63,7 @@ uv/uvx 가 실행 시점에 자동 해결한다. mlx-whisper 는 Apple Silicon �
 | ① 온보딩 | Claude 세션 | `/lecture2md:init-course <URL> <경로>` | 워크스페이스 골격 + course.yaml 초안 |
 | ② 자료 배치 | 사용자 직접 | sources/ 에 pdf·ipynb·코드 복사 → materials 확정 | course.yaml `materials:` |
 | ③ 전처리 | **터미널** (장시간) | `preprocess.sh all` | build/ (전사·프레임·manifest) |
-| ④ ch1 파일럿 | Claude 세션 | ingest → make-notes → fill-materials → merge → verify | docs/ch1-\*.md + 비용 실측 |
+| ④ ch1 파일럿 | Claude 세션 | ingest → fill-materials → make-notes → merge → verify | docs/ch1-\*.md + 비용 실측 |
 | ⑤ 배치 | 터미널 (headless) | `run_batch.sh ch2 chN` | docs/ 전 챕터 |
 | ⑥ 최종화 | Claude 세션 | REVIEW 일괄 검토, `/lecture2md:add-frames` 보강 | 납품 가능한 docs/ |
 
@@ -168,8 +168,8 @@ build/
 
 ```
 > /lecture2md:ingest ch1          # 참조 자료 정규화 → build/ch1/ingested/*.md
+> /lecture2md:fill-materials ch1  # 빈칸 실습 채우기 → practice_filled.* + ingested/*.md
 > /lecture2md:make-notes ch1      # 상세 강의 노트   → build/ch1/notes.md
-> /lecture2md:fill-materials ch1  # 빈칸 실습 채우기 → build/ch1/practice_filled.*
 >                                 #   (fill 자료 없으면 자동 스킵)
 > /lecture2md:merge ch1           # 3원 병합         → docs/ch1-01-슬러그.md + index.md
 > /lecture2md:verify ch1          # 결정론 검사 + LLM 의미 검사
@@ -180,8 +180,8 @@ build/
 | 커맨드 | 산출물 | 확인 포인트 |
 |---|---|---|
 | ingest | `build/ch1/ingested/*.md` (출처 주석 포함) | 미배정 자료 보고 여부 |
+| fill-materials | `build/ch1/practice_filled.ipynb` + `ingested/notebook-*.md` | 영상 근거 주석, 정규화 md 생성 여부 |
 | make-notes | `build/ch1/notes.md` + manifest `sections` 슬러그 고정 | notes_ratio 0.5~0.7, 프레임 이미지 채택 목록 |
-| fill-materials | `build/ch1/practice_filled.ipynb` | 영상 근거 주석 |
 | merge | `docs/ch1-*.md`, `docs/index.md`, `docs/assets/` | 챕터당 1파일 여부·네비게이션 링크·하드 랩 없음 |
 | verify | `build/logs/verify-ch1.json`, `review-ch1.md` | **exit 0 PASS / 1 REVIEW / 2 FAIL** |
 
@@ -247,6 +247,7 @@ bash /path/to/lecture2md/scripts/run_batch.sh ch2 ch7        # [--yes: 프롬프
 | 분량·커버리지 | notes_ratio 범위, 10분 버킷 커버리지 | REVIEW |
 | 프레임활용 | 프레임이 있는데 문서 이미지 0개 | REVIEW |
 | 시크릿 | 토큰·키 패턴 유출 스캔 | FAIL |
+| 실습완성 | role=fill 자료의 완성본이 docs 본문에 통합됐는지 | FAIL |
 | 하드랩 | 문단 중간 줄바꿈 (한 문단 = 한 줄 계약) | FAIL |
 
 전사 품질은 독립 실행도 가능: `uv run scripts/transcript_qa.py [chN]`

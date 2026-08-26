@@ -54,8 +54,8 @@
 
 ```
 YouTube 영상 ──▶ 전처리(전사+프레임+정렬) ─┐
-sources/ 자료 ──▶ /ingest (정규화 md) ─────┼──▶ /merge ──▶ docs/ (분할·색인)
-실습 빈칸    ──▶ /fill-materials ──────────┘
+sources/ 자료 ──▶ /ingest (정규화 md) ─────┤
+실습 빈칸    ──▶ /fill-materials (영상 근거로 채움 → 정규화 md) ─┼──▶ /make-notes ──▶ /merge ──▶ docs/
 ```
 
 ---
@@ -224,7 +224,7 @@ verify: {notes_ratio: [0.5, 0.7], coverage_bucket_min: 5}
 | role | 처리 | 대표 예 |
 |---|---|---|
 | reference | /ingest 로 정규화 md 변환 → /merge 가 본문에 통합 | pdf 슬라이드, 보조 md, 샘플 cpp |
-| fill | /fill-materials 로 영상 근거 빈칸 채우기 | 빈칸 있는 ipynb, 스켈레톤 코드 |
+| fill | /fill-materials 로 영상 근거 빈칸 채우기 → ingested/ 정규화 → /merge 가 본문에 통합 | 빈칸 있는 ipynb, 스켈레톤 코드 |
 | asset | 변환 없이 docs/assets/ 사본 + 링크만 | 데이터셋, 대용량 첨부 |
 
 ---
@@ -248,7 +248,7 @@ verify: {notes_ratio: [0.5, 0.7], coverage_bucket_min: 5}
 │   │   ├── manifest.json        # 챕터 계약 (§4.2)
 │   │   ├── transcript.txt
 │   │   ├── frames/  frames_ocr/
-│   │   ├── ingested/            # /ingest 산출: 정규화된 참조 자료 md
+│   │   ├── ingested/            # /ingest·/fill-materials 산출: 정규화 md
 │   │   │   ├── slides-ch1.md    #   (출처·페이지 provenance 주석 포함)
 │   │   │   └── samples-ipc.md
 │   │   ├── notes.md             # /make-notes 산출
@@ -374,6 +374,12 @@ role: fill 자료(빈칸 ipynb, 스켈레톤 코드)를 영상 근거로 채운�
 ipynb 는 nbformat 으로 셀 단위 수정해 구조 파손을 방지하고, 실행 불가
 셀은 `# skip-execute` 태그로 표시한다. role: fill 자료가 없으면 자동 스킵.
 
+**make-notes 보다 먼저 실행된다** — 노트가 코드 블록을 쓸 때 완성된 자료가
+이미 있어야 하기 때문. 채운 결과는 build/chN/ 에만 두지 않고 ingest 와 같은
+규칙으로 `ingested/notebook-<stem>.md`(코드 자료는 `code-<stem>.md`)로 내보내,
+make-notes 가 OCR 이 아닌 **정본 코드**로 복원하고 merge 가 본문에 통합하게
+한다. provenance 는 원본(sources/) 기준, 영상 근거 t 는 셀 안 주석.
+
 ### 8.5 `/lecture2md:merge chN` — 3원 병합 + 분할 출력
 
 ```markdown
@@ -385,6 +391,8 @@ course.yaml output 정책에 따라 {{paths.docs}} 에 분할 저장하라.
 2. ingested 자료 삽입 위치는 manifest 의 slide_timeline / 앵커로 결정:
    - 슬라이드 pdf: 해당 시간 구간 섹션의 슬라이드 정본으로 병합 (중복 제거)
    - 샘플 코드: 강사가 해당 코드를 다루는 시점에 "전체 코드" 서브섹션으로
+   - 완성된 실습 자료(role: fill): 링크가 아니라 **본문에 코드 블록으로 통합**
+     (완성본 파일 링크는 병기) — 링크만이면 verify 실습완성 FAIL
    - 보조 md: 관련 섹션 말미에 "참고 자료" 블록으로
    - manifest unaligned 목록의 자료는 삽입하지 말고 사용자 확인 요청
 3. 충돌 시 우선순위: 영상 실연 화면 > 부속 자료 원문 > 음성 설명
@@ -413,6 +421,7 @@ course.yaml output 정책에 따라 {{paths.docs}} 에 분할 저장하라.
 | provenance | 통합 블록의 출처 주석 존재 |
 | 분량 | notes_ratio 범위, 타임라인 커버리지 버킷 ≥ coverage_bucket_min |
 | 시크릿 | docs/·build/ 산출물에 토큰·키 패턴 유출 스캔 |
+| 실습완성 | role=fill 자료의 완성본이 docs 본문에 통합됐는지 (링크만 = 미통합) |
 | 하드랩 | 문단 중간 줄바꿈 (한 문단 = 한 줄 계약, §10.5) |
 
 exit code: PASS(0) / REVIEW(1) / FAIL(2).
@@ -430,7 +439,7 @@ exit code: PASS(0) / REVIEW(1) / FAIL(2).
 
 ```bash
 for ch in ch2 .. chN:
-  for cmd in ingest make-notes fill-materials merge verify:
+  for cmd in ingest fill-materials make-notes merge verify:
     state.json 에서 완료 단계 스킵
     claude -p "/lecture2md:$cmd $ch" --permission-mode acceptEdits \
       2>&1 | tee build/logs/$cmd-$ch.log
@@ -500,8 +509,8 @@ for ch in ch2 .. chN:
 ### Phase 2 — ch1 파일럿 (강좌당 반나절~1일)
 ```bash
 > /lecture2md:ingest ch1
-> /lecture2md:make-notes ch1
 > /lecture2md:fill-materials ch1     # role: fill 자료 없으면 자동 스킵
+> /lecture2md:make-notes ch1
 > /lecture2md:merge ch1
 > /lecture2md:verify ch1
 ```

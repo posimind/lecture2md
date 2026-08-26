@@ -37,11 +37,20 @@ sources/ 불변, 모든 블록에 `<!-- src: ... -->`, NFC 정규화.
 내용 변환 없이 통과. 최상단에 provenance 주석만 추가:
 `<!-- src: notes/setup-guide.md -->`. 챕터 매핑만 확인.
 
-## notebook (role: reference 인 경우)
+## notebook
 
 셀 순서대로: markdown 셀은 그대로, code 셀은 언어 코드 블록으로, 실행
 출력(텍스트)은 `> 출력:` 인용 블록으로. 이미지 출력은 assets 에 저장 후 링크.
 셀마다 `<!-- src: notebooks/ch1.ipynb cell.7 -->`.
+
+- `role: reference`(완성본) → `/ingest` 가 sources/ 원본을 그대로 변환.
+- `role: fill`(빈칸) → **`/fill-materials` 가** 영상 근거로 채운
+  `build/chN/practice_filled.ipynb` 를 같은 규칙으로 변환한다. provenance 는
+  원본(sources/) 기준으로 쓴다 — 문서가 가리키는 것은 원본 셀이고, 영상 근거
+  타임스탬프는 셀 안 주석에 이미 남아 있다.
+
+어느 쪽이든 산출 파일명은 `notebook-<원본stem>.md` 로 같다 — 하류(make-notes·
+merge·verify)는 완성 경로를 구분하지 않고 **정본**으로 소비한다.
 
 ## dataset / asset (role: asset)
 

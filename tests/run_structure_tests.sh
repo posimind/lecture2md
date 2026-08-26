@@ -194,6 +194,36 @@ p.write_text(p.read_text().replace("split: section", "split: chapter"))
 EOF
 expect 2 "챕터당 1파일 위반 검출"       uv run --quiet "$VERIFY" ch1 --workspace "$WS"
 
+echo "[14] role=fill 인데 practice_filled 없음 → FAIL(2)"
+fresh nofill
+rm "$WS/build/ch1/practice_filled.ipynb"
+expect 2 "fill-materials 미실행 검출"    uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+
+echo "[15] 완성본 정규화 md 없음 → FAIL(2)"
+fresh nonorm
+rm "$WS/build/ch1/ingested/notebook-ch1.md"
+expect 2 "ingested 정규화 누락 검출"     uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+
+echo "[16] 완성본이 docs 본문에 미통합(링크만) → FAIL(2)"
+fresh nolink
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "docs" / "ch1-02-deep-dive.md"
+# 링크는 남기되 본문 통합 provenance 만 제거 — 깨진 링크 FAIL 과 섞이지 않게
+p.write_text(p.read_text().replace("<!-- src: notebooks/ch1.ipynb cell.2 -->",
+                                   "실습 파일은 assets 에서 내려받는다."))
+EOF
+expect 2 "실습 자료 본문 미통합 검출"    uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+TOTAL=$((TOTAL + 1))
+# pipefail 때문에 파이프로 받으면 verify 의 exit 2 가 조건을 삼킨다 — 변수로 받는다
+set +e; out=$(uv run --quiet "$VERIFY" ch1 --workspace "$WS" 2>&1); set -e
+if grep -q '실습완성.*통합되지 않음' <<<"$out"; then
+  printf '  \033[1;32m✓\033[0m 실습완성 검사가 원인 (깨진 링크 아님)\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m FAIL 원인이 실습완성이 아님\n'
+  uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+fi
+
 echo
 echo "결과: $PASS/$TOTAL 통과"
 [[ "$PASS" == "$TOTAL" ]] || exit 1
