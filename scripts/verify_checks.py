@@ -5,7 +5,7 @@
 # ///
 """결정론 검증 (§8.6 1단) — 기계로 검사 가능한 것은 전부 여기서.
 
-검사: 원본불변 / 분할무결성 / 앵커형식 / provenance / 분량·커버리지 / 시크릿
+검사: 원본불변 / 분할무결성 / 앵커형식 / provenance / 분량·커버리지 / 시크릿 / 하드랩
 exit code: PASS(0) / REVIEW(1) / FAIL(2)  — run_batch.sh 의 게이트.
 
 결과는 build/logs/verify-chN.json 에 기록하고, REVIEW 항목은
@@ -129,6 +129,16 @@ def check_split(rep: Report, course: dict, ch: str, files: list[Path]):
             for f in files:
                 if f.name not in idx_text:
                     rep.fail("분할무결성", f"index.md 에 누락: {f.name}")
+
+    # 과분할: split=chapter 인데 크기 이유 없이 여러 파일로 쪼갠 경우
+    split = course["output"].get("split", "chapter")
+    max_chars = course["output"].get("max_chars_per_file", 60000)
+    total_chars = sum(len(f.read_text(encoding="utf-8")) for f in files)
+    if split == "chapter" and len(files) > 1 and total_chars <= max_chars:
+        rep.fail("분할무결성",
+                 f"{ch}: split=chapter 인데 {len(files)}개 파일로 분할됨 "
+                 f"(총 {total_chars:,}자 ≤ max_chars_per_file {max_chars:,}) — "
+                 f"챕터당 1파일로 합칠 것")
 
     names = {f.name for f in files} | {"index.md"}
     for f in files:
@@ -336,6 +346,76 @@ def check_secrets(rep: Report, course: dict, ch: str, files: list[Path]):
                 break  # 파일당 패턴당 1회 보고
 
 
+# ── 검사 9: 하드 랩 ─────────────────────────────────────────────────────
+
+FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
+# 이 표지로 시작하는 줄은 구조(헤더·리스트·표·주석·이미지·링크·HTML)이지
+# 문단 이어쓰기가 아니다.
+BLOCK_MARKER_RE = re.compile(
+    r"^\s*(?:#{1,6}\s|[-*+]\s|\d+[.)]\s|\||<!--|!\[|\[|<[A-Za-z/]|-{3,}$|={3,}$)")
+QUOTE_RE = re.compile(r"^\s*>\s?(.*)$")
+
+
+def _unquote(cur: str, prev: str) -> tuple[str, str]:
+    """양쪽 다 인용 블록이면 `>` 를 한 겹씩 벗긴다 — 인용 안에서도 같은 규칙."""
+    while True:
+        mc, mp = QUOTE_RE.match(cur), QUOTE_RE.match(prev)
+        if not (mc and mp):
+            return cur, prev
+        cur, prev = mc.group(1), mp.group(1)
+
+
+def is_wrapped(cur: str, prev: str) -> bool:
+    """cur 가 prev 문단의 이어쓰기(하드 랩)인가."""
+    if not cur.strip() or not prev.strip():
+        return False                      # 문단 경계
+    cur, prev = _unquote(cur, prev)
+    if not cur.strip() or not prev.strip():
+        return False                      # 인용 블록 안의 문단 경계
+    if BLOCK_MARKER_RE.match(cur) or QUOTE_RE.match(cur):
+        return False                      # 구조 줄
+    if prev.lstrip().startswith(("#", "<!--", "![", "|")) or prev.rstrip().endswith("-->"):
+        return False                      # 단독 블록(헤더·주석·이미지·표) 다음 줄
+    return True
+
+
+def wrapped_lines(text: str) -> list[tuple[int, str]]:
+    """문단 중간에서 끊긴 줄(하드 랩)을 찾는다.
+
+    markdown 문단은 빈 줄로만 나뉜다 — 빈 줄 없이 이어진 산문 줄은 전부
+    임의 줄바꿈이다. 리스트 항목의 hanging indent 이어쓰기도 같은 위반.
+    """
+    lines = text.splitlines()
+    fence = False
+    hits: list[tuple[int, str]] = []
+    for i, line in enumerate(lines):
+        if FENCE_RE.match(line):
+            fence = not fence
+            continue
+        if fence or i == 0 or FENCE_RE.match(lines[i - 1]):
+            continue
+        if is_wrapped(line, lines[i - 1]):
+            hits.append((i + 1, line.strip()))
+    return hits
+
+
+def check_wrap(rep: Report, course: dict, ch: str, files: list[Path]):
+    """한 문단 = 한 줄 계약 (SKILL.md §마크다운 서식)."""
+    total = 0
+    for f in files:
+        hits = wrapped_lines(f.read_text(encoding="utf-8"))
+        if not hits:
+            continue
+        total += len(hits)
+        ln, sample = hits[0]
+        rep.fail("하드랩",
+                 f"{f.name}: 문단 중간 줄바꿈 {len(hits)}줄 "
+                 f"(첫 지점 {ln}행 \u2192 {sample[:36]}…) — "
+                 f"한 문단/한 리스트 항목을 한 줄로 이어 쓸 것")
+    if files and not total:
+        rep.info("하드랩", "문단 중간 줄바꿈 없음")
+
+
 # ── 메인 ────────────────────────────────────────────────────────────────
 
 def main():
@@ -365,6 +445,7 @@ def main():
     check_volume(rep, course, ch, manifest, header_ts)
     check_frames(rep, course, ch, files, manifest)
     check_secrets(rep, course, ch, files)
+    check_wrap(rep, course, ch, files)
 
     # ── 보고 ──
     logs = build / "logs"

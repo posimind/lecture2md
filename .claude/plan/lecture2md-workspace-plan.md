@@ -202,8 +202,8 @@ env_manifest: sources/env/requirements.txt
 
 # ── 출력 분할 정책 ─────────────────────────────────────────────────
 output:
-  split: section               # chapter: 챕터당 1파일 | section: 섹션 단위 분할
-  max_chars_per_file: 60000    # 초과 시 가장 가까운 섹션 경계에서 분할
+  split: chapter               # chapter: 챕터당 1파일(기본) | section: H2 단위 분할
+  max_chars_per_file: 60000    # 초과 시 가장 가까운 섹션(H2) 경계에서 분할
   filename: "{{ch}}-{{nn}}-{{slug}}.md"   # 예: ch1-02-lifecycle-management.md
   index: true                  # docs/index.md 목차 + 각 파일 prev/next 링크
   toc_depth: 2
@@ -321,8 +321,8 @@ preprocess.sh [chN|all]
 2. 영상 메타데이터(길이·챕터 유무·자막 유무)를 조회해 course.yaml 초안 기입
 3. 사용자에게 보유 자료를 sources/ 에 배치하도록 안내한 뒤 스캔하여
    materials 초안을 kind·role·map 과 함께 제안
-4. 영상 길이·챕터 수 기반으로 output.split / max_chars_per_file 초기값 제안
-   (예: 챕터당 90분 초과 → split: section 권고)
+4. output.split / max_chars_per_file 초기값 제안 — 기본 split: chapter 를
+   유지하고, 사용자가 섹션 단위 파일을 명시적으로 원할 때만 section 제안
 5. 전처리 실행 안내: `preprocess.sh` 를 터미널에서 실행하도록 명령어 출력
 
 ### 8.2 `/lecture2md:ingest chN` — 참조 자료 정규화
@@ -391,11 +391,14 @@ course.yaml output 정책에 따라 {{paths.docs}} 에 분할 저장하라.
    (자료가 구버전일 수 있음 — 불일치는 주석으로 보고)
 4. 모든 통합 블록에 provenance 주석 유지
 
+서식 규칙:
+5. 한 문단 = 한 줄, 한 리스트 항목 = 한 줄 (하드 랩 금지 — §10.5)
+
 분할 규칙 (output 정책):
-5. split: section 이면 H2 경계로 파일 분할, max_chars_per_file 초과 시
-   가장 가까운 섹션 경계에서 추가 분할
-6. 파일명은 output.filename 패턴, 각 파일 상단에 prev | index | next 링크
-7. docs/index.md 갱신 (전체 목차, toc_depth 적용, 저작권 고지 헤더 §10.4)
+6. 기본 split: chapter = 챕터당 1파일. max_chars_per_file 초과 시에만
+   가장 가까운 H2 경계에서 추가 분할. split: section 은 명시된 경우만
+7. 파일명은 output.filename 패턴, 각 파일 상단에 prev | index | next 링크
+8. docs/index.md 갱신 (전체 목차, toc_depth 적용, 저작권 고지 헤더 §10.4)
 ```
 
 ### 8.6 `/lecture2md:verify chN` — 2단 검증
@@ -405,11 +408,12 @@ course.yaml output 정책에 따라 {{paths.docs}} 에 분할 저장하라.
 | 검사 | 내용 |
 |---|---|
 | 원본불변 | sources/ 파일 해시가 파이프라인 전후 동일 |
-| 분할무결성 | prev/next 링크 연결성, index 누락 항목, 깨진 상대 링크 |
+| 분할무결성 | prev/next 링크 연결성, index 누락 항목, 깨진 상대 링크, 챕터당 1파일(과분할) |
 | 앵커형식 | `<!-- v=N t=N -->` 문법, 시간 단조성, ▶ 링크 URL 유효성 |
 | provenance | 통합 블록의 출처 주석 존재 |
 | 분량 | notes_ratio 범위, 타임라인 커버리지 버킷 ≥ coverage_bucket_min |
 | 시크릿 | docs/·build/ 산출물에 토큰·키 패턴 유출 스캔 |
+| 하드랩 | 문단 중간 줄바꿈 (한 문단 = 한 줄 계약, §10.5) |
 
 exit code: PASS(0) / REVIEW(1) / FAIL(2).
 
@@ -465,6 +469,17 @@ for ch in ch2 .. chN:
 - 실습 환경: 강좌별 uv venv, `.env` 는 sources 밖 관리, verify 시크릿
   스캔(§8.6)으로 유출 차단
 
+### 10.5 산출물 서식 — 하드 랩 금지
+- **한 문단 = 한 줄, 한 리스트 항목 = 한 줄.** 문단을 80자·화면 폭 같은
+  임의 기준으로 끊지 않는다. 폭은 렌더러가 정한다 — 하드 랩은 diff 를
+  오염시키고(한 단어 고쳐도 문단 전체가 다시 흐른다), 한글은 글자 폭이
+  일정하지 않아 랩 위치가 제각각이 되며, 재병합에서 줄이 어긋난다.
+- 줄바꿈은 문단 경계(빈 줄)·리스트 항목 사이·표 행·코드 블록에서만.
+- **지시 문서(SKILL.md·commands/·이 계획서)는 소스 파일이라 하드 랩되어
+  있다 — 산출물의 서식 본보기가 아니다.** 초기 산출물이 좁은 폭으로 접혀
+  나온 원인이 이 암묵적 모방이었으므로 각 커맨드 문안에 명시한다.
+- verify_checks.py `하드랩` 검사가 문단 중간 줄바꿈을 FAIL 로 잡는다 (§8.6).
+
 ---
 
 ## 11. 실행 계획
@@ -516,7 +531,7 @@ for ch in ch2 .. chN:
 | 대형 챕터 컨텍스트 초과 | 30분 서브챕터 순차 처리, 헤더 목록만 이월 (§8.3) |
 | 배치 비용 폭주 | ch1 파일럿 토큰 실측 → 전체 비용 추정 후 착수 (§9) |
 | pdf 다이어그램 품질 저하 | 이미지 크롭 → assets 저장, 텍스트 강제 변환 금지 |
-| 대형 챕터의 파일 비대화 | split: section + max_chars 상한 |
+| 대형 챕터의 파일 비대화 | max_chars_per_file 초과 시 H2 경계 자동 분할 |
 | 원자료 오염 | sources 읽기 전용 규율 + verify 해시 검사 |
 | 통합 과정의 자료 누락 | verify [통합누락] 의미 대조 |
 | ipynb 구조 파손 | nbformat 셀 단위 수정 (§8.4) |

@@ -174,6 +174,26 @@ else
   printf '  \033[1;31m✗\033[0m report 출력 불일치\n'
 fi
 
+echo "[12] 하드 랩(문단 중간 줄바꿈) → FAIL(2)"
+fresh wrap
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "docs" / "ch1-01-overview.md"
+p.write_text(p.read_text().replace(
+    "강의 도입부에서 전체 파이프라인의 목적과 구성 요소를 설명한다.",
+    "강의 도입부에서 전체 파이프라인의 목적과\n구성 요소를 설명한다."))
+EOF
+expect 2 "문단 중간 줄바꿈 검출"        uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+
+echo "[13] split=chapter 과분할 → FAIL(2)"
+fresh oversplit
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "course.yaml"
+p.write_text(p.read_text().replace("split: section", "split: chapter"))
+EOF
+expect 2 "챕터당 1파일 위반 검출"       uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+
 echo
 echo "결과: $PASS/$TOTAL 통과"
 [[ "$PASS" == "$TOTAL" ]] || exit 1

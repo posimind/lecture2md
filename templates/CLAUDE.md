@@ -29,6 +29,10 @@ preprocess.sh all          # 터미널에서 — 다운로드·전사·정렬 (�
 - 섹션 앵커: `## 제목 <!-- v=1 t=3734 -->` + 다음 줄 `[▶ 1:02:14](https://youtu.be/ID?t=3734)`
 - 슬러그는 manifest 고정 — `l2m.py sections-sync` 로만 갱신.
 - 통합 블록마다 `<!-- src: ... -->` provenance 주석.
+- **docs/ 는 챕터당 1파일** (`output.split: chapter`). 크기가
+  `max_chars_per_file` 을 넘을 때만 H2 경계에서 추가 분할.
+- **한 문단 = 한 줄, 한 리스트 항목 = 한 줄** — 문단을 80자·화면 폭으로 끊지
+  말 것. (이 CLAUDE.md 같은 소스 파일의 하드 랩은 산출물 본보기가 아니다.)
 
 ## 버전 관리
 

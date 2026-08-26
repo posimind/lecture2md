@@ -123,7 +123,7 @@ def load_course(ws: Path) -> dict:
     cap.setdefault("dedup", "phash")
 
     out = data.setdefault("output", {})
-    out.setdefault("split", "section")
+    out.setdefault("split", "chapter")
     out.setdefault("max_chars_per_file", 60000)
     out.setdefault("filename", "{ch}-{nn}-{slug}.md")
     out.setdefault("index", True)

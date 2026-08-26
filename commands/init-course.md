@@ -39,8 +39,9 @@ argument-hint: "<YouTube URL> [워크스페이스 경로]"
    - 제안을 사용자에게 보여주고 확정 후 course.yaml `materials:` 에 기입
 
 4. **출력 정책 초기값 제안** — 영상 길이·챕터 수 기반:
-   - 챕터당 평균 90분 초과 → `split: section` 권고 (기본값 유지)
-   - 챕터 수 자체가 적고 짧으면 `split: chapter` 도 가능함을 안내
+   - **`split: chapter` (챕터당 1파일)가 기본이며 대부분 그대로 둔다.** 긴
+     챕터도 `max_chars_per_file` 초과분만 자동 분할되므로 미리 쪼갤 이유가 없다.
+   - `split: section` 은 사용자가 섹션 단위 파일을 명시적으로 원할 때만 제안한다.
    - `content_type` 을 사용자에게 질문 (code | theory | mixed)
 
 5. **검증 및 전처리 안내** — 다음을 실행해 결과를 보여준다:

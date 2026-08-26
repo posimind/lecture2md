@@ -171,7 +171,7 @@ build/
 > /lecture2md:make-notes ch1      # 상세 강의 노트   → build/ch1/notes.md
 > /lecture2md:fill-materials ch1  # 빈칸 실습 채우기 → build/ch1/practice_filled.*
 >                                 #   (fill 자료 없으면 자동 스킵)
-> /lecture2md:merge ch1           # 3원 병합+분할    → docs/ch1-NN-슬러그.md + index.md
+> /lecture2md:merge ch1           # 3원 병합         → docs/ch1-01-슬러그.md + index.md
 > /lecture2md:verify ch1          # 결정론 검사 + LLM 의미 검사
 ```
 
@@ -182,7 +182,7 @@ build/
 | ingest | `build/ch1/ingested/*.md` (출처 주석 포함) | 미배정 자료 보고 여부 |
 | make-notes | `build/ch1/notes.md` + manifest `sections` 슬러그 고정 | notes_ratio 0.5~0.7, 프레임 이미지 채택 목록 |
 | fill-materials | `build/ch1/practice_filled.ipynb` | 영상 근거 주석 |
-| merge | `docs/ch1-*.md`, `docs/index.md`, `docs/assets/` | 섹션 분할·네비게이션 링크 |
+| merge | `docs/ch1-*.md`, `docs/index.md`, `docs/assets/` | 챕터당 1파일 여부·네비게이션 링크·하드 랩 없음 |
 | verify | `build/logs/verify-ch1.json`, `review-ch1.md` | **exit 0 PASS / 1 REVIEW / 2 FAIL** |
 
 파일럿 결과를 보고 course.yaml(분량·모델 라우팅)과 규칙을 보정한 뒤 배치로
@@ -240,13 +240,14 @@ bash /path/to/lecture2md/scripts/run_batch.sh ch2 ch7        # [--yes: 프롬프
 | 1단 검사 | 내용 | 위반 시 |
 |---|---|---|
 | 원본불변 | sources/ 해시가 스냅샷과 동일 | FAIL |
-| 분할무결성 | prev/next/index 링크, 깨진 상대 링크 | FAIL |
+| 분할무결성 | prev/next/index 링크, 깨진 상대 링크, 챕터당 1파일(과분할) | FAIL |
 | 앵커형식 | 앵커 문법, 시간 단조성, ▶ 링크 ID·t 일치 | FAIL/REVIEW |
 | provenance | 통합 블록의 출처 주석, ingested 반영 여부 | REVIEW |
 | 전사품질 | 밀도·고유율·반복 점유율 (whisper 환각 검출) | FAIL |
 | 분량·커버리지 | notes_ratio 범위, 10분 버킷 커버리지 | REVIEW |
 | 프레임활용 | 프레임이 있는데 문서 이미지 0개 | REVIEW |
 | 시크릿 | 토큰·키 패턴 유출 스캔 | FAIL |
+| 하드랩 | 문단 중간 줄바꿈 (한 문단 = 한 줄 계약) | FAIL |
 
 전사 품질은 독립 실행도 가능: `uv run scripts/transcript_qa.py [chN]`
 (exit 2 = 재전사 필요, make-notes 가 진입 시 자동 게이트).

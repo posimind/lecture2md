@@ -3,6 +3,23 @@
 course.yaml `schema_version` 을 올릴 때는 반드시 여기에 마이그레이션 절차를
 기록한다 (§3).
 
+## Unreleased
+
+- **출력 기본값을 챕터당 1파일로**: `output.split` 기본값 `section` → `chapter`
+  (`l2m.py`, `templates/course.yaml`). 섹션마다 파일을 쪼개면 한 챕터를 읽는 데
+  링크를 계속 오가야 하고 검색·앵커 참조가 흩어진다. 파일을 나누는 유일한
+  기준은 크기(`max_chars_per_file`, 기본 60,000자)이며, `split: section` 은
+  사용자가 명시할 때만 쓴다. init-course 의 권고 문안도 뒤집음.
+  verify: `split=chapter` 인데 크기 이유 없이 다중 파일이면 FAIL (과분할 검출)
+- **하드 랩 금지 계약 신설**: 산출물 markdown 은 **한 문단 = 한 줄,
+  한 리스트 항목 = 한 줄**. 문단을 80자·화면 폭 같은 임의 기준으로 끊지 않는다
+  — 폭은 렌더러가 정하며, 하드 랩은 diff 를 오염시키고 한글은 랩 위치가
+  제각각이 된다. SKILL.md §마크다운 서식 + make-notes·merge·CLAUDE.md 템플릿에
+  명시. **지시 문서 자신의 하드 랩이 산출물 본보기가 아님을 못박음** — 이것이
+  기존 문서가 좁은 폭으로 접혀 나온 원인이었다.
+  verify: `하드랩` 검사 신설 (문단 중간 줄바꿈 = FAIL). 구조 테스트 2건 추가
+  (기존 워크스페이스는 `split: chapter` 로 바꾸면 재병합이 필요하다)
+
 ## 0.1.5 — 2026-07-13
 
 - **원격 설치 지원**: `.claude-plugin/marketplace.json` 신설 —
