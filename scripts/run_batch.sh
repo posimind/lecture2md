@@ -6,6 +6,9 @@
 #
 # 챕터마다 ingest → fill-materials → make-notes → merge → verify 순으로
 # `claude -p` 를 호출한다. 완료 단계는 state.json 으로 스킵(중단 후 재개 가능).
+# 완료 판정은 프로세스 exit 0 이 아니라 (1) 결과 json 의 is_error 가 아니고
+# (2) `l2m.py stage-check` 가 산출물을 확인했을 때만 — 커맨드가 "중단" 보고만
+# 하고 정상 종료한 경우를 완료로 기록하면 재실행 때 영원히 스킵되기 때문.
 # verify 게이트: FAIL(2) → 배치 중단 / REVIEW(1) → build/logs/review-chN.md 누적 후 계속.
 set -euo pipefail
 
@@ -64,26 +67,47 @@ for n in $(seq "$FROM" "$TO"); do
     fi
     model="$(L2M model "$cmd")"
     log "$ch/$cmd 실행 (model=$model)"
-    # acceptEdits 는 파일 편집만 자동 승인 — 커맨드가 지시하는 uv/uvx Bash 호출
-    # (l2m.py, verify_checks.py 등)은 별도 허용이 없으면 headless 에서 거부된다.
+    # --permission-mode auto: acceptEdits 는 파일 편집만 승인해 커맨드가 읽는
+    # 플러그인 참조 문서(${CLAUDE_PLUGIN_ROOT}/skills/...)의 Read 가 headless 에서
+    # 거부됐다(is_error 로 끝나는데 exit 는 0). uv/uvx Bash 호출은 별도 허용.
     # --output-format json: 최종 결과 + 토큰·비용 실측(§9) — 응답 텍스트는
     # cost_report record 가 .log 로 풀어 쓴다.
     # 일시적 API 오류(Connection closed 등)는 1회 재시도 후, 실패 지점을
     # 명시하고 중단한다 (조용한 중단 금지 — 재개는 같은 명령 재실행).
+    # 세션 한도(429, "resets 2pm ...")는 실패가 아니라 대기다 — 리셋 시각까지 잠든 뒤
+    # 같은 단계를 다시 돈다 (L2M_BATCH_NO_WAIT=1 이면 대기 없이 중단). ch5 make-notes 가
+    # 한도에 걸려 30초 재시도 2회 후 배치가 끝나 docs 가 비었던 사고의 재발 방지.
     rc=0
-    for attempt in 1 2; do
+    limit_waits=0
+    attempt=0
+    while :; do
+      attempt=$((attempt + 1))
       set +e
       claude -p "/lecture2md:$cmd $ch" \
         --model "$model" \
-        --permission-mode acceptEdits \
+        --permission-mode auto \
         --allowedTools "Bash(uv run *)" "Bash(uvx *)" \
         --output-format json \
         > "$LOGS/$cmd-$ch.json" 2>> "$LOGS/$cmd-$ch.log"
       rc=$?
       set -e
+      # 프로세스는 0 으로 끝나도 결과 json 이 오류(권한 거부·스트리밍 중단 등)일 수 있다
+      if [[ $rc -eq 0 ]] && grep -q '"is_error":true' "$LOGS/$cmd-$ch.json" 2>/dev/null; then
+        rc=3
+        log "$ch/$cmd: 결과 json is_error=true (permission_denials·terminal_reason 확인)"
+      fi
       [[ $rc -eq 0 ]] && break
+      # 세션/사용량 한도 → 리셋 시각까지 대기 후 재시도 (최대 3회)
+      set +e; wait_s="$(L2M limit-wait --result-json "$LOGS/$cmd-$ch.json" 2>/dev/null)"; wrc=$?; set -e
+      if [[ $wrc -eq 0 && -n "$wait_s" && $limit_waits -lt 3 && "${L2M_BATCH_NO_WAIT:-0}" != "1" ]]; then
+        limit_waits=$((limit_waits + 1))
+        log "$ch/$cmd: 사용량 한도(429) — 리셋까지 ${wait_s}초 대기 후 재시도 ($limit_waits/3)"
+        sleep "$wait_s"
+        continue
+      fi
       log "$ch/$cmd 실패 (exit $rc, 시도 $attempt/2)"
-      [[ $attempt -eq 1 ]] && { log "30초 후 재시도..."; sleep 30; }
+      [[ $attempt -ge 2 ]] && break
+      log "30초 후 재시도..."; sleep 30
     done
     if [[ $rc -ne 0 ]]; then
       log "✗ 배치 중단: $ch/$cmd 에서 실패 — $LOGS/$cmd-$ch.log·.json 확인 후"
@@ -94,6 +118,19 @@ for n in $(seq "$FROM" "$TO"); do
     uv run --quiet "$SCRIPT_DIR/cost_report.py" record "$LOGS/$cmd-$ch.json" \
       --ch "$ch" --cmd "$cmd" --model "$model" --text-log "$LOGS/$cmd-$ch.log" \
       || log "$ch/$cmd: 비용 기록 실패 (배치는 계속)"
+
+    # 산출물 검사 — 커맨드가 보고만 남기고 끝났으면(예: "선행 단계 누락 — 중단")
+    # 완료로 기록하지 않는다. 원인은 $LOGS/$cmd-$ch.log 의 커맨드 보고에 있다.
+    set +e
+    check_out="$(L2M stage-check "$ch" "$cmd" 2>&1)"
+    rc=$?
+    set -e
+    if [[ $rc -ne 0 ]]; then
+      log "✗ 배치 중단: $ch/$cmd 가 산출물을 남기지 않음 — 완료로 기록하지 않습니다."
+      printf '%s\n' "$check_out" | sed 's/^/    /'
+      log "  커맨드 보고: $LOGS/$cmd-$ch.log — 원인 해결 후 같은 명령으로 재개하세요."
+      exit 1
+    fi
 
     if [[ "$cmd" == "verify" ]]; then
       # 게이트는 결정론 검사 exit code 로 판단 (LLM 출력에 의존하지 않음)

@@ -6,7 +6,7 @@
 """결정론 검증 (§8.6 1단) — 기계로 검사 가능한 것은 전부 여기서.
 
 검사: 원본불변 / 분할무결성 / 앵커형식 / provenance / 분량·커버리지 / 시크릿
-      / 하드랩 / 실습완성
+      / 하드랩 / 실습완성(잔여 빈칸·구문·미정의 이름·근거 표식·가시 경고·출력 반영)
 exit code: PASS(0) / REVIEW(1) / FAIL(2)  — run_batch.sh 의 게이트.
 
 결과는 build/logs/verify-chN.json 에 기록하고, REVIEW 항목은
@@ -20,21 +20,31 @@ import argparse
 import json
 import re
 import sys
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from l2m import (  # noqa: E402
     ANCHOR_RE,
+    DEVIATION_RE,
     HEADER_ANCHOR_RE,
+    NOTE_NO_VIDEO_RE,
+    detect_blanks,
+    doc_files,
+    fill_audit,
     find_workspace,
     iter_files,
     load_course,
+    norm_text,
+    notebook_code_cells,
     parse_transcript,
     resolve_materials,
     sha256_file,
+    syntax_errors,
     transcript_metrics,
     transcript_violations,
+    undefined_names,
 )
 
 BUCKET_SEC = 600  # 커버리지 버킷 = 10분
@@ -88,11 +98,7 @@ def strip_ts(transcript: str) -> str:
 
 
 def ch_doc_files(course: dict, ch: str) -> list[Path]:
-    docs = Path(course["paths"]["docs"])
-    pattern = course["output"]["filename"]
-    glob = (pattern.replace("{ch}", ch).replace("{nn}", "[0-9]*")
-                   .replace("{slug}", "*").replace("{{", "{").replace("}}", "}"))
-    return sorted(docs.glob(glob))
+    return doc_files(course, ch)
 
 
 # ── 검사 1: 원본 불변 ───────────────────────────────────────────────────
@@ -429,7 +435,11 @@ def check_wrap(rep: Report, course: dict, ch: str, files: list[Path]):
 # ── 검사 10: 실습 자료 완성·통합 ────────────────────────────────────────
 
 def check_filled(rep: Report, course: dict, ch: str, files: list[Path], ws: Path):
-    """role=fill 자료는 영상 근거로 채워져(§8.4) docs **본문**에 들어가야 한다.
+    """fill 자료는 영상 근거로 채워져(§8.4) docs **본문**에 들어가야 한다.
+
+    fill 여부는 선언이 아니라 **유효 role** 이다 — `role: reference` 로 선언된
+    노트북이라도 빈칸 셀이 검출되면 fill 이다(l2m.resolve_materials). 선언만
+    믿으면 "완성본"이라 적어 둔 빈칸 노트북이 스킵되어 스텁이 문서로 흘러간다.
 
     빈칸 자료를 채우기만 하고 링크로 걸어 두면 문서는 여전히 OCR 로 복원한
     코드를 싣게 된다 — 완성 자료를 만든 의미가 사라지므로 FAIL 로 막는다.
@@ -437,19 +447,39 @@ def check_filled(rep: Report, course: dict, ch: str, files: list[Path], ws: Path
     fills = [m for m in resolve_materials(ws, course, ch, "fill") if m["chapter"] == ch]
     if not fills:
         return
+    promoted = [m for m in fills if m["declared_role"] != "fill"]
+    if promoted:
+        rep.info("실습완성",
+                 "reference 선언이지만 빈칸 검출로 fill 처리: " +
+                 ", ".join(f"{Path(m['file']).name}({m['blanks']}셀)" for m in promoted))
     build = Path(course["paths"]["build"])
     filled = sorted((build / ch).glob("practice_filled*"))
     if not filled:
         rep.fail("실습완성",
-                 f"role=fill 자료 {len(fills)}개가 있으나 practice_filled.* 없음 — "
-                 f"/lecture2md:fill-materials {ch} 미실행")
+                 f"fill 자료 {len(fills)}개가 있으나 practice_filled.* 없음 — "
+                 f"/lecture2md:fill-materials {ch} 미실행 (빈칸 스텁이 문서로 흘러간다)")
         return
+    # 채운 뒤에도 빈칸이 남았으면 채운 것이 아니다 — 원본과 같은 검출기로 확인
+    for f in filled:
+        if f.suffix.lower() not in (".ipynb", ".py"):
+            continue
+        try:
+            residual = detect_blanks(f)
+        except (OSError, ValueError) as e:
+            rep.fail("실습완성", f"{f.name}: 읽기/파싱 실패 ({e}) — ipynb 구조 파손 의심")
+            continue
+        if residual["blanks"]:
+            cells = ", ".join(f"cell.{i['cell']}({i['kind']})" for i in residual["items"][:8])
+            rep.fail("실습완성",
+                     f"{f.name}: 채운 뒤에도 빈칸 {residual['blanks']}개 잔존 — {cells}"
+                     f"{' …' if residual['blanks'] > 8 else ''}")
 
-    names = {Path(m["file"]).name for m in fills}
+    nfc = lambda s: unicodedata.normalize("NFC", s)  # noqa: E731 — macOS NFD 파일명 대비
+    names = {nfc(Path(m["file"]).name) for m in fills}
     ingested = build / ch / "ingested"
     wanted = {f"{kind}-{Path(n).stem}.md" for n in names for kind in ("notebook", "code")}
     norm = [f for f in (ingested.glob("*.md") if ingested.exists() else [])
-            if f.name in wanted]
+            if nfc(f.name) in wanted]
     if not norm:
         rep.fail("실습완성",
                  f"완성본의 정규화 md 없음 ({', '.join(sorted(names))}) — "
@@ -458,7 +488,7 @@ def check_filled(rep: Report, course: dict, ch: str, files: list[Path], ws: Path
 
     docs_srcs = set()
     for f in files:
-        docs_srcs |= {s.strip() for s in SRC_RE.findall(f.read_text(encoding="utf-8"))}
+        docs_srcs |= {nfc(s.strip()) for s in SRC_RE.findall(f.read_text(encoding="utf-8"))}
     if not any(n in d for n in names for d in docs_srcs):
         rep.fail("실습완성",
                  f"완성된 실습 자료가 docs 본문에 통합되지 않음 "
@@ -466,6 +496,115 @@ def check_filled(rep: Report, course: dict, ch: str, files: list[Path], ws: Path
                  f"코드 블록 + <!-- src: ... --> 로 통합할 것")
     else:
         rep.info("실습완성", f"실습 자료 {len(names)}개 본문 통합 확인")
+
+    check_filled_quality(rep, course, ch, files, ws, filled)
+
+
+# ── 검사 10b: 채운 코드의 실행 가능성·근거 (§8.4 — "채웠다" 가 "지어냈다" 가 아니게) ──
+
+VISIBLE_WARN_RE = re.compile(r"^\s*>\s*⚠")
+
+
+def _visible_warning_near(text: str, cell: int, span: int = 10) -> bool:
+    """docs 에서 `cell.N` provenance 주위 ±span 줄에 독자에게 보이는 `> ⚠` 줄이 있는가.
+
+    HTML 주석 속 ⚠ 는 렌더링되지 않으므로 세지 않는다.
+    """
+    lines = text.splitlines()
+    pat = re.compile(rf"<!--\s*src:[^>]*\bcell\.{cell}\b")
+    for i, ln in enumerate(lines):
+        if pat.search(ln):
+            for j in range(max(0, i - span), min(len(lines), i + span + 1)):
+                if VISIBLE_WARN_RE.match(lines[j]):
+                    return True
+    return False
+
+
+def check_filled_quality(rep: Report, course: dict, ch: str, files: list[Path], ws: Path,
+                         filled: list[Path]):
+    docs_text = "\n".join(f.read_text(encoding="utf-8") for f in files)
+    # (1) 실행 가능성 — 커널 없이 가능한 최대치: 구문 + 미정의 이름
+    for f in filled:
+        if f.suffix.lower() != ".ipynb":
+            continue
+        try:
+            cells = notebook_code_cells(f)
+        except (OSError, ValueError):
+            continue
+        errs = syntax_errors([(i, s) for i, s, _ in cells])
+        if errs:
+            rep.fail("실습완성",
+                     f"{f.name}: 구문 오류 {len(errs)}셀 — " +
+                     ", ".join(f"cell.{e['cell']}({e['error']})" for e in errs[:5]))
+        undef = undefined_names([s for _, s, _ in cells])
+        if undef:
+            rep.review("실습완성",
+                       f"{f.name}: 노트북 어디에서도 정의되지 않은 이름 참조 — " +
+                       ", ".join(f"cell.{u['cell']}:{','.join(u['names'][:4])}" for u in undef[:6]))
+        rep_blank = detect_blanks(f)
+        if rep_blank["suspects"]:
+            rep.review("실습완성",
+                       f"{f.name}: 채운 뒤에도 의심 셀 {len(rep_blank['suspects'])}개 "
+                       "(미정의 이름·미사용 지역변수) — " +
+                       ", ".join(f"cell.{s['cell']}({s['kind']}:{','.join(s.get('names', [])[:3])})"
+                                 for s in rep_blank["suspects"][:6]))
+        # (2) 맥락 작성·영상과 다름·no-video 셀은 독자에게 보이는 ⚠️ 가 있어야 한다
+        hidden = []
+        for i, src, c in cells:
+            tags = ((c.get("metadata") or {}).get("tags") or [])
+            flagged = NOTE_NO_VIDEO_RE.search(src) or DEVIATION_RE.search(src)
+            if flagged and not _visible_warning_near(docs_text, i):
+                hidden.append(i)
+        if hidden:
+            rep.review("실습완성",
+                       f"{f.name}: 맥락 작성/영상과 다름 셀이 docs 에 가시 경고(`> ⚠️`) 없이 실림 — "
+                       f"cell {hidden[:8]} (HTML 주석만으로는 독자가 알 수 없다)")
+        # (3) 저장된 실행 출력이 docs 에 하나도 반영되지 않았는가
+        outs = []
+        for i, src, c in cells:
+            for o in c.get("outputs") or []:
+                tx = o.get("text") or (o.get("data") or {}).get("text/plain") or ""
+                tx = "".join(tx) if isinstance(tx, list) else str(tx)
+                if len(tx.strip()) >= 20:
+                    outs.append((i, tx))
+        if outs:
+            nd = norm_text(docs_text)
+            shown = sum(1 for _, tx in outs if norm_text(tx)[:40] in nd)
+            if shown == 0 and "> 출력" not in docs_text and "출력:" not in docs_text:
+                rep.review("실습완성",
+                           f"{f.name}: 실행 출력 {len(outs)}셀이 있으나 docs 에 하나도 반영되지 않음 "
+                           "(merge 규칙: 완성 코드 + 실행 결과)")
+
+    # (4) 근거 감사 — 표식 없는 셀·근거 없는 문구가 '강사 구현' 으로 실리지 않았는가
+    try:
+        reports = fill_audit(ws, course, ch)
+    except (OSError, ValueError) as e:
+        rep.review("실습완성", f"fill-audit 실패 ({e})")
+        return
+    for r in reports:
+        s = r.get("summary") or {}
+        name = Path(r.get("filled") or r["original"]).name
+        if s.get("error"):
+            continue
+        ev = s.get("by_evidence", {})
+        rep.info("실습완성",
+                 f"{name}: 채운 셀 {s['changed_cells']} — 근거 " +
+                 ", ".join(f"{k} {v}" for k, v in ev.items()) +
+                 (f", no-video {len(s['no_video_cells'])}" if s.get("no_video_cells") else ""))
+        if s.get("unlabeled_cells"):
+            rep.review("실습완성",
+                       f"{name}: 근거 표식([화면]/[음성]/[자료]/NOTE 영상 미등장) 없는 셀 "
+                       f"{len(s['unlabeled_cells'])}개 — cell {s['unlabeled_cells'][:10]}")
+        if s.get("unmarked_literals"):
+            bad = [(c["cell"], lit) for c in r["cells"] for lit in c["unmarked_literals"]]
+            rep.review("실습완성",
+                       f"{name}: 전사·OCR·원본 어디에도 없는 문자열 {len(bad)}개가 '⚠ 문구 추정' 표식 "
+                       f"없이 실림 — " + "; ".join(f"cell.{c}: {lit[:30]!r}" for c, lit in bad[:5]))
+        if s.get("screen_claims_unsupported"):
+            bad = [(c["cell"], lit) for c in r["cells"] for lit in c["screen_claim_unsupported"]]
+            rep.review("실습완성",
+                       f"{name}: [화면] 근거로 표기했지만 OCR 에 없는 문구 {len(bad)}개 — " +
+                       "; ".join(f"cell.{c}: {lit[:30]!r}" for c, lit in bad[:5]))
 
 
 # ── 메인 ────────────────────────────────────────────────────────────────

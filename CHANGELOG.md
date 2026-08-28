@@ -5,6 +5,84 @@ course.yaml `schema_version` 을 올릴 때는 반드시 여기에 마이그레�
 
 ## Unreleased
 
+- **채운 실습의 "영상 근거" 가 실제 근거인지 기계로 감사**: 5챕터 실측 평가에서
+  fill-materials 는 빈칸을 구조적으로는 잘 채웠지만(구문 오류 0·잔여 빈칸 0)
+  근거 라벨이 과장돼 있었다 — "영상 근거 19/19" 로 보고된 챕터의 새 문자열
+  12% 가 전사·OCR 어디에도 없었고(print 배너·프롬프트 문구·`thread_id` 값),
+  OCR 슬라이드에 문구가 있는데도 다르게 쓴 셀이 있었으며, "blank_cells 전부
+  채우라" 는 규칙 때문에 영상에 없는 꼬리 빈 셀(ch4 cell 36)에 코드를 지어
+  넣어 HTML 주석 경고만 단 채 docs 에 강사 실습으로 실렸다. 검출기도 실제
+  채운 셀의 26%(28/107)를 못 잡아 어떤 셀을 더 채울지가 LLM 재량이었다.
+  - **근거 표식 계약** (`commands/fill-materials.md`, SKILL.md): 채운 셀은
+    `[화면]`(OCR 프레임 확인) / `[음성]` / `[자료]`(정답 셀·슬라이드) /
+    `NOTE: 영상 미등장` 중 하나를 달고, 전사·OCR·자료에 없는 문자열에는
+    `⚠ 문구 추정`, 의도적 변경에는 `⚠ 영상과 다름:`, 파손 복구에는
+    `⚠ 원본 파손 복구:` 를 단다. 근거 우선순위는 화면 > 자료 > 음성 > 맥락.
+  - `l2m.py fill-audit chN`: 채운 셀마다 새 문자열·식별자를 전사·OCR·원본
+    노트북(출력 포함)과 정규화 대조, 표식 판독(미표기 셀·표식 없는 추정 문구·
+    `[화면]` 인데 OCR 에 없는 문구), 구문 오류·미정의 이름·잔여 빈칸·의심 셀을
+    한 번에 보고. verify `실습완성` 이 같은 감사를 돌려 REVIEW(구문 오류는 FAIL).
+  - **꼬리 빈 셀은 비워 둘 수 있다**: markdown 헤더 직전의 빈 셀(`trailing`)은
+    근거가 없으면 셀 태그 `no-video` 로 비워 둔다 — 검출기가 제외하고 merge 는
+    싣지 않는다. 근거 없는 생성 금지가 "전부 채우라" 보다 우선.
+  - **가시 경고**: merge 는 맥락·추정·영상과 다름 셀 뒤에 독자에게 보이는
+    `> ⚠️` 인용 블록을 둔다. verify 가 `cell.N` provenance 주위에 가시 경고가
+    없으면 REVIEW (HTML 주석 `<!-- 불일치 -->` 는 렌더링되지 않는다). 저장된
+    실행 출력이 docs 에 하나도 없으면 REVIEW.
+  - **검출기 확장** (`l2m.detect_blanks`): `syntax-error`(else 안에 주석만 등),
+    `comment-slot`(단계 주석 아래가 코드 없이 비어 있는 자리 — 5개 노트북
+    427셀 보정에서 TP 11/FP 0), `empty-call` 을 `{\n}`·`[\n]` 까지 확장.
+    확정 빈칸 79→90셀. 빈칸은 아니지만 채워야 실행되는 **의심 셀**(`suspects`:
+    `undefined-name`·`unused-local`)을 별도 보고 — `resolve_materials` 의
+    `suspect_cells`. 미정의 이름은 빈 셀 직후의 표시 셀 오탐을 근접 필터로 제거.
+  - `l2m.py fill-context chN [--cells] [--after]`: 빈칸·의심 셀마다 검색어
+    (식별자·주석·직전 헤더)로 전사에서 일치 밀집 구간(4분 창)과 그 창의 OCR
+    프레임을 잘라 준다 — 셀마다 140~160KB 전사를 통째로 뒤지던 비용(챕터당
+    $4~6, 캐시 읽기 4~6.6M 토큰) 절감.
+  - **캡처 주기 샘플링**: `capture.sample_every_sec`(code/mixed 기본 30초).
+    scenedetect 폴백은 타이핑 화면에서 장면 전환이 없어 83분 챕터에 16프레임,
+    최대 19~29분 공백이었다. 샘플 프레임은 phash 로는 구분되지 않으므로 OCR
+    단계에서 텍스트 유사도(`capture.ocr_dedup_ratio`, 기본 0.97)로 `dup_of` 를
+    표시하고 build_manifest 가 제외한다(`l2m.ocr_dedup`).
+  - `classify_frame_kind`: Colab 화면은 메뉴·목차 줄이 코드 줄보다 많아 5챕터
+    142프레임이 전부 `unknown` 이었다 — 절대 코드 줄 수(8) 기준 추가, 토큰 확장.
+    실측 0 → 56 프레임 `code`.
+  - `run_batch.sh`: 세션 한도(429, "resets 2pm …")는 실패가 아니라 대기다 —
+    `l2m.py limit-wait` 로 리셋 시각을 읽어 잠든 뒤 재시도(최대 3회,
+    `L2M_BATCH_NO_WAIT=1` 로 끔). ch5 make-notes 가 한도에 걸려 30초 재시도
+    2회 후 배치가 끝나 docs 가 비었던 사고.
+  - fill-materials 완료 보고에 근거 등급별 수·추정 문구 수·인접 보정 수 추가.
+    verify 2단은 `[화면]` 셀을 OCR 프레임과 문자 단위로 표본 대조.
+  - 회귀 테스트: 검출기 확장(주석 슬롯·구문 오류·빈 dict·꼬리 빈 셀·no-video·
+    의심 셀), fill-audit(미표식 문구·표식 없는 셀), 가시 경고 REVIEW, OCR
+    중복 제거→manifest 제외, limit-wait 파싱, Colab 화면 kind=code.
+
+- **빈칸 실습 판정을 선언(role)에서 기계 검출로**: 강사가 영상에서 채워 넣는
+  "타이핑 따라하기" 노트북은 TODO 표식 없이 `def f():` 시그니처만·주석 한 줄만·
+  빈 셀·`foo(\n\n)` 모양으로 비어 있어, init-course 가 "전부 완성본"으로
+  `role: reference` 를 선언했다. 그 결과 fill-materials 는 `materials --role fill`
+  이 `[]` 라 스킵하고, ingest 는 스텁을 그대로 정규화하고, verify `실습완성` 은
+  role=fill 만 보므로 통과해 — 빈칸이 채워지지 않은 자료가 그대로 문서가 됐다.
+  - `l2m.py`: `detect_blanks()` — empty · comment-only · marker · def-only ·
+    docstring-only · pass-only · empty-call 검출. `resolve_materials()` 가
+    notebook/code 자료마다 `blanks`·`blank_cells` 를 붙이고, reference 선언이라도
+    빈칸이 있으면 **유효 role 을 fill** 로 돌려준다(`declared_role` 보존).
+    `--role` 필터·validate(`promoted_to_fill`)·stderr `[l2m] notice` 모두 유효
+    role 기준. 항목별 `blanks: ignore` 로 의도된 빈 셀은 제외.
+  - 새 CLI: `l2m.py blanks <path...>` (빈칸 있으면 exit 1),
+    `l2m.py stage-check <chN> <cmd>` (커맨드 산출물 존재 검사)
+  - verify `실습완성`: 유효 fill 자료 기준으로 검사하고, `practice_filled.*` 를
+    같은 검출기로 다시 돌려 **잔여 빈칸이 있으면 FAIL**. 파일명 비교는 NFC.
+  - `run_batch.sh`: 결과 json `is_error` 면 실패 처리(프로세스 exit 0 이어도 —
+    권한 거부로 중단된 ingest 가 완료로 기록됐었다), `stage-check` 통과 시에만
+    `state mark`. 커맨드가 "선행 단계 누락 — 중단" 보고만 남기고 끝나면 배치가
+    이를 완료로 기록해 재실행 때 영원히 스킵되던 문제.
+  - init-course 는 role 제안에 `l2m.py blanks` 를 쓰고, fill-materials 는 채운 뒤
+    잔여 빈칸 0 을 확인하며, ingest 는 목록 밖 자료를 임의 변환하지 않는다.
+    make-notes 는 중단 시 headless 에서 질문하지 않고 보고만 한다.
+  - 회귀 테스트 4건 추가: 검출기 종류별 판정/오탐, reference 선언+빈칸 → fill
+    승격·verify FAIL·`blanks: ignore` 옵트아웃, 잔여 빈칸 FAIL, stage-check.
+
 - **빈칸 실습 자료 완성본이 문서 본문이 되도록 경로 연결**: 지금까지는 채우기만
   하고 끝났다 — `fill-materials` 가 `make-notes` **뒤에** 있어 노트가 코드 블록을
   쓸 때 완성본이 존재하지 않았고, `role: fill` 자료는 ingest 대상도 아니어서

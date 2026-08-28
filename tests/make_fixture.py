@@ -93,6 +93,8 @@ def make_build(ws: Path):
         f"[{t}] 이 구간에서는 파이프라인의 동작 원리와 검증 절차 항목 {t // 10}번을 상세히 설명한다."
         for t in range(0, T_END, 10)
     ]
+    # fill 근거 감사(fill-audit)가 대조할 문구 — 실습 셀의 리터럴 'align' 이 전사에 있어야 한다
+    lines[70] = "[700] 이제 run_pipeline 에 stage 를 align 으로 넘겨 정렬 단계를 실행한다."
     transcript = "\n".join(lines) + "\n"
     write(build / "transcript.txt", transcript)
 
@@ -130,12 +132,15 @@ def make_build(ws: Path):
     write(build / "notes.md", notes)
 
     # fill-materials 산출: 영상 근거로 채운 실습 + 정규화 md (§8.4)
+    # provenance 의 cell.N 은 nbformat cells 배열의 0-기반 인덱스 (l2m blanks 와 동일 기준)
     import nbformat
     filled = nbformat.v4.new_notebook()
     filled.cells = [
         nbformat.v4.new_markdown_cell("# 실습 ch1"),
         nbformat.v4.new_code_cell(
-            "# <!-- v=1 t=700 --> 강사 구현 (11:40)\nrun_pipeline(stage='align')"),
+            "# <!-- v=1 t=700 --> 강사 구현 (11:40) [음성]\n"
+            "from l2m_fixture import run_pipeline\n"
+            "run_pipeline(stage='align')"),
     ]
     (build / "practice_filled.ipynb").parent.mkdir(parents=True, exist_ok=True)
     nbformat.write(filled, build / "practice_filled.ipynb")
@@ -143,11 +148,12 @@ def make_build(ws: Path):
     write(build / "ingested" / "notebook-ch1.md", """\
 # notebook-ch1
 
-## cell.1 <!-- src: notebooks/ch1.ipynb cell.1 -->
+## cell.0 <!-- src: notebooks/ch1.ipynb cell.0 -->
 # 실습 ch1
 
-## cell.2 <!-- src: notebooks/ch1.ipynb cell.2 -->
+## cell.1 <!-- src: notebooks/ch1.ipynb cell.1 -->
 ```python
+from l2m_fixture import run_pipeline
 run_pipeline(stage='align')
 ```
 """)
@@ -237,7 +243,7 @@ def make_docs(ws: Path):
 ```python
 run_pipeline(stage='align')
 ```
-<!-- src: notebooks/ch1.ipynb cell.2 -->
+<!-- src: notebooks/ch1.ipynb cell.1 -->
 
 ## 마무리 Wrap Up <!-- v=1 t=1300 -->
 [▶ 21:40](https://youtu.be/{VIDEO_ID}?t=1300)

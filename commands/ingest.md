@@ -19,6 +19,13 @@ uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" materials --ch $ARGUMENTS --ro
 자료 + `map: by_toc` 자료(챕터 미배정, slide_timeline 으로 페이지 확정)만 다룬다.
 manifest 는 `{{paths.build}}/$ARGUMENTS/manifest.json` 을 읽는다.
 
+`--role reference` 는 **유효 role** 기준이다 — `role: reference` 로 선언된
+노트북·코드라도 빈칸 셀이 검출되면 목록에서 빠지고 `/lecture2md:fill-materials`
+가 가져간다(stderr 에 `[l2m] notice` 로 알려 준다). 목록에 없는 자료를
+"완성본이겠지" 하고 임의로 변환하지 말 것 — 빈칸 스텁이 그대로 정규화되면
+make-notes 가 그것을 정본으로 믿는다. 빈칸이 있다고 판단되는 자료를 만나면
+변환하지 말고 보고만 하라.
+
 ## kind 별 규칙
 
 상세 절차: 스킬 참조 문서 `${CLAUDE_PLUGIN_ROOT}/skills/lecture2md/references/ingest-formats.md`

@@ -28,12 +28,19 @@ capture:
   tool: crv                    # 미설치/실패 시 alt(scenedetect+phash) 자동 폴백
   min_gap_sec: 2               # 캡처 프레임 간 최소 간격
   dedup: phash                 # 유사 프레임 제거 방식
+  # sample_every_sec: 30       # 주기 샘플링(초). 기본: code/mixed 30, theory 0.
+                               # 타이핑 화면은 장면 전환이 없어 scenedetect 만으로는
+                               # 코드 근거가 수십 분씩 빈다. 중복은 OCR 텍스트로 거른다.
+  # ocr_dedup_ratio: 0.97      # 직전 프레임과 OCR 유사도가 이 이상이면 dup_of
 align:
   threshold: 0.55              # 슬라이드↔프레임 정렬 유사도 임계치
 
 # ── 자료 (role 로 처리 방식 선언) ───────────────────────────────────
 # role: reference(문서에 통합) | fill(빈칸 채우기) | asset(링크만)
 # map:  by_toc(pdf 목차·정렬) | by_filename(파일명 chN) | manual(chapter_map)
+# blanks: detect(기본) | ignore — notebook/code 는 빈칸 셀을 기계 검출해 reference 선언이라도
+#         빈칸이 있으면 fill 로 처리한다. 의도된 빈 셀이면 그 항목에 blanks: ignore.
+#         판정 확인: uv run <plugin>/scripts/lib/l2m.py blanks sources/notebooks/*.ipynb
 materials: []
 # materials:
 #   - kind: pdf

@@ -14,7 +14,12 @@
   l2m.py config                          # 해석된 전체 설정 JSON
   l2m.py get <dotted.key>                # 단일 설정값 (예: paths.build, videos.0.url)
   l2m.py paths                           # 해석된 절대 경로 JSON
-  l2m.py materials [--ch chN] [--role R] # 자료 글롭 해석 + 챕터 매핑
+  l2m.py materials [--ch chN] [--role R] # 자료 글롭 해석 + 챕터 매핑 (+빈칸 검출 → 유효 role)
+  l2m.py blanks <path...>                # ipynb/코드 파일의 빈칸(스텁) 셀 결정론 검출 (+의심 셀)
+  l2m.py fill-audit <chN>                # 채운 실습의 근거 감사 (표식·리터럴 대조·실행 가능성)
+  l2m.py fill-context <chN> [--cells ..] # 빈칸 셀별 전사 창 + OCR 프레임 슬라이스
+  l2m.py limit-wait --result-json <p>    # 429 리셋 문구 → 대기 초 (run_batch 용)
+  l2m.py stage-check <chN> <command>     # 커맨드 산출물 존재 검사 (배치 완료 판정)
   l2m.py chapters                        # 확정된 챕터 경계 JSON
   l2m.py model <command>                 # 커맨드별 모델 라우팅 해석
   l2m.py fingerprint <path...>           # 증분 처리용 지문
@@ -121,6 +126,11 @@ def load_course(ws: Path) -> dict:
     cap.setdefault("tool", "crv")
     cap.setdefault("min_gap_sec", 2)
     cap.setdefault("dedup", "phash")
+    # 주기 샘플링(초): 타이핑 화면은 장면 전환이 없어 scenedetect 만으로는 코드 화면
+    # 근거가 수십 분씩 비는다 — code/mixed 는 기본 30초, theory 는 끔(0).
+    # 샘플 프레임의 중복은 phash 가 아니라 OCR 텍스트 유사도로 거른다 (ocr 단계).
+    cap.setdefault("sample_every_sec", 30 if data["content_type"] in ("code", "mixed") else 0)
+    cap.setdefault("ocr_dedup_ratio", 0.97)
 
     out = data.setdefault("output", {})
     out.setdefault("split", "chapter")
@@ -159,6 +169,12 @@ def load_course(ws: Path) -> dict:
             raise CourseError(
                 f"materials[{i}].map={m['map']!r} (by_toc|by_filename|manual)"
             )
+        # blanks: detect(기본) — notebook/code 자료의 빈칸 셀을 기계 검출해
+        #         role: reference 라도 빈칸이 있으면 fill 로 처리(선언보다 실측 우선)
+        #         ignore — 의도된 빈 셀: 검출 생략, 선언 role 그대로
+        m.setdefault("blanks", "detect")
+        if m["blanks"] not in ("detect", "ignore"):
+            raise CourseError(f"materials[{i}].blanks={m['blanks']!r} (detect|ignore)")
 
     data.setdefault("models", {})
     data.setdefault("chapters", "auto")
@@ -199,11 +215,419 @@ def chapter_from_filename(path: Path) -> str | None:
     return f"ch{int(m.group(1))}" if m else None
 
 
+# ── 빈칸(스텁) 검출 — 선언(role)이 아니라 실측으로 fill 대상을 정한다 ─
+#
+# 강사가 영상에서 채워 넣는 "타이핑 따라하기" 노트북은 TODO 표식 없이
+# `def f():` 시그니처만, 주석 한 줄만, 빈 셀, `foo(\n\n)` 같은 모양으로 비어
+# 있다. 사람이 "완성본"이라 선언하면 fill-materials 가 통째로 스킵되고 스텁이
+# 문서까지 그대로 흘러간다 — 그래서 판정은 기계가 하고, 선언은 힌트로만 쓴다.
+
+BLANK_MARKER_RE = re.compile(
+    r"TODO|FIXME|XXX|빈칸|여기에|작성하세요|작성하시오|채우세요|채워\s*보세요|채워\s*넣|"
+    r"구현하세요|구현하시오|완성하세요|완성하시오|코드를 작성|fill in|your code here|"
+    r"NotImplementedError|_{3,}|\?{3,}",
+    re.IGNORECASE,
+)
+DEF_LINE_RE = re.compile(r"^(\s*)(?:async\s+)?(def|class)\s+\w[^\n]*:\s*(?:#.*)?$")
+# `foo(\n\n)` · `return {\n\n}` · `[\n]` — 괄호만 열고 안이 빈 호출/리터럴
+EMPTY_CALL_RE = re.compile(r"[\(\[{]\s*\n\s*[\)\]}]")
+TRIPLE_QUOTES = ('"""', "'''")
+# 빈칸 셀을 "영상 미등장" 으로 남길 때 붙이는 셀 태그 (metadata.tags) — 꼬리 빈 셀에만 허용
+NO_VIDEO_TAG = "no-video"
+# fill-materials 가 채운 셀에 남기는 근거 표식 (fill-audit · verify 가 기계 판독)
+EVIDENCE_RE = re.compile(r"<!--\s*v=(\d+)\s+t=(\d+)\s*-->[^\n]*\[(화면|음성|자료)\]")
+NOTE_NO_VIDEO_RE = re.compile(r"#\s*NOTE:\s*영상\s*미등장")
+LITERAL_GUESS_RE = re.compile(r"⚠\s*문구\s*추정")
+DEVIATION_RE = re.compile(r"⚠\s*영상과\s*다름")
+
+
+def _indent(line: str) -> int:
+    return len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip())
+
+
+def _mask_magics(source: str) -> str:
+    """`!pip` · `%matplotlib` 같은 IPython 매직을 주석으로 바꿔 ast 가 읽게 한다."""
+    return "\n".join(("#" + ln if ln.lstrip().startswith(("!", "%")) else ln)
+                     for ln in source.splitlines())
+
+
+def _stub_defs(lines: list[str]) -> list[tuple[int, str]]:
+    """본문이 없거나(구문 오류) docstring/pass/... 뿐인 def/class 를 찾는다.
+
+    class 는 본문 자체가 없는 경우만 스텁으로 본다 (`class E(Exception): pass`
+    는 완성 코드일 수 있다). def 는 pass/.../docstring-only 도 스텁이다.
+    """
+    out = []
+    for i, line in enumerate(lines):
+        m = DEF_LINE_RE.match(line)
+        if not m:
+            continue
+        base = _indent(line)
+        body = []
+        for ln in lines[i + 1:]:
+            if not ln.strip():
+                continue
+            if _indent(ln) <= base:
+                break
+            body.append(ln.strip())
+        stmts = [b for b in body if not b.startswith("#")]
+        had_doc = False
+        if stmts and stmts[0][:3] in TRIPLE_QUOTES:
+            had_doc = True
+            q = stmts[0][:3]
+            if len(stmts[0]) >= 6 and stmts[0].count(q) >= 2:
+                stmts = stmts[1:]
+            else:
+                k = 1
+                while k < len(stmts) and q not in stmts[k]:
+                    k += 1
+                stmts = stmts[k + 1:]
+        if not stmts:
+            out.append((i, "docstring-only" if had_doc else "def-only"))
+        elif m.group(2) == "def" and all(st in ("pass", "...") for st in stmts):
+            out.append((i, "pass-only"))
+    return out
+
+
+def _comment_slots(lines: list[str]) -> list[int]:
+    """"타이핑 슬롯": 주석 한 줄이 **코드 없이** 끝나는 자리 (0-기반 줄 번호).
+
+    강사 노트북은 `# 2. [Dynamic Interrupt]` 같은 단계 주석 아래를 비워 두고
+    영상에서 채운다. 다음 비공백 줄이 주석/들여쓰기 해제/EOF 인 주석을 슬롯으로
+    본다 — 들여쓰기 블록 안이면 빈 줄 0개여도(블록 끝 주석), 최상위면 빈 줄
+    2개 이상일 때만 (섹션 주석 한 줄 뒤 바로 코드가 오는 정상 패턴은 제외).
+    실측(5개 노트북 427셀): TP 11 / FP 0.
+    """
+    out = []
+    n = len(lines)
+    for i, ln in enumerate(lines):
+        st = ln.strip()
+        if not st.startswith("#"):
+            continue
+        ind = _indent(ln)
+        j = i + 1
+        blanks = 0
+        while j < n and not lines[j].strip():
+            blanks += 1
+            j += 1
+        if j >= n:
+            nxt, nind = None, -1
+        else:
+            nxt, nind = lines[j].strip(), _indent(lines[j])
+        is_comment = nxt is not None and nxt.startswith("#")
+        ends_block = nxt is None or nind < ind
+        if ind > 0:
+            # 블록 안: 빈 줄을 두고 다음 주석/블록 끝이 오거나, 빈 줄 없이 블록이 끝남
+            # (주석 두 줄이 붙어 있는 것은 여러 줄 주석이지 슬롯이 아니다)
+            if (blanks >= 1 and (is_comment or ends_block)) or (blanks == 0 and ends_block):
+                out.append(i)
+        elif blanks >= 2 and (is_comment or nxt is None):
+            out.append(i)
+    return out
+
+
+def classify_blank(source: str, python: bool = True) -> str | None:
+    """코드 단위(셀/파일) 하나의 빈칸 종류. 완성 코드면 None.
+
+    empty · comment-only · marker · def-only · docstring-only · pass-only ·
+    syntax-error · comment-slot · empty-call
+    """
+    lines = source.splitlines()
+    nonblank = [ln for ln in lines if ln.strip()]
+    if not nonblank:
+        return "empty"
+    if all(ln.lstrip().startswith("#") for ln in nonblank):
+        return "comment-only"
+    for ln in nonblank:
+        st = ln.strip()
+        # 표식은 주석 줄이나 `___` 단독 줄에서만 — 프롬프트 문자열 속
+        # "작성하세요" 같은 오탐을 막는다
+        if st.startswith("#") and BLANK_MARKER_RE.search(st):
+            return "marker"
+        if re.fullmatch(r"_{3,}|\?{3,}", st):
+            return "marker"
+    if python:
+        stubs = _stub_defs(lines)
+        if stubs:
+            return stubs[0][1]
+        try:
+            compile(_mask_magics(source), "<cell>", "exec")
+        except SyntaxError:
+            return "syntax-error"
+        except (ValueError, TypeError):
+            pass
+        if _comment_slots(lines):
+            return "comment-slot"
+    if EMPTY_CALL_RE.search(source):
+        return "empty-call"
+    return None
+
+
+# ── 의심 셀 (advisory): 빈칸은 아니지만 채워야 실행되는 셀 ─────────────
+
+_NAME_DEF_RE = re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+(\w+)|^\s*(\w+)\s*(?::[^=\n]*)?=[^=]", re.M)
+_IMPORT_RE = re.compile(r"^\s*(?:from\s+\S+\s+)?import\s+(.+)$", re.M)
+
+
+def _names_in_code(source: str) -> tuple[set[str], set[str], list[dict]]:
+    """(정의 이름, 참조 이름, 함수별 {name, assigned, loaded, has_return}).
+
+    구문 오류 셀은 정규식으로 def/class/import/대입 이름만 긁는다.
+    """
+    import ast
+
+    defined: set[str] = set()
+    loaded: set[str] = set()
+    funcs: list[dict] = []
+    try:
+        tree = ast.parse(_mask_magics(source))
+    except (SyntaxError, ValueError):
+        for m in _NAME_DEF_RE.finditer(source):
+            defined.add(m.group(1) or m.group(2))
+        for m in _IMPORT_RE.finditer(source):
+            for part in m.group(1).split(","):
+                part = part.strip().split(" as ")
+                defined.add((part[-1] if len(part) > 1 else part[0]).split(".")[0].strip("() "))
+        return defined, loaded, funcs
+
+    def args_of(node):
+        a = node.args
+        names = [x.arg for x in a.args + a.kwonlyargs + a.posonlyargs]
+        if a.vararg:
+            names.append(a.vararg.arg)
+        if a.kwarg:
+            names.append(a.kwarg.arg)
+        return names
+
+    class V(ast.NodeVisitor):
+        def __init__(self):
+            self.stack: list[dict] = []
+
+        def visit_Name(self, node):
+            if isinstance(node.ctx, ast.Load):
+                loaded.add(node.id)
+                for f in self.stack:
+                    f["loaded"].add(node.id)
+            else:
+                defined.add(node.id)
+                if self.stack:
+                    self.stack[-1]["assigned"].add(node.id)
+
+        def visit_FunctionDef(self, node):
+            defined.add(node.name)
+            f = {"name": node.name, "assigned": set(), "loaded": set(), "has_return": False,
+                 "line": node.lineno}
+            for x in args_of(node):
+                defined.add(x)
+                f["assigned"].add(x)
+            self.stack.append(f)
+            self.generic_visit(node)
+            self.stack.pop()
+            funcs.append(f)
+
+        visit_AsyncFunctionDef = visit_FunctionDef
+
+        def visit_Return(self, node):
+            if self.stack:
+                self.stack[-1]["has_return"] = True
+            self.generic_visit(node)
+
+        def visit_Lambda(self, node):
+            for x in args_of(node):
+                defined.add(x)
+            self.generic_visit(node)
+
+        def visit_ClassDef(self, node):
+            defined.add(node.name)
+            self.generic_visit(node)
+
+        def visit_Import(self, node):
+            for a in node.names:
+                defined.add((a.asname or a.name).split(".")[0])
+
+        def visit_ImportFrom(self, node):
+            for a in node.names:
+                defined.add(a.asname or a.name)
+
+        def visit_ExceptHandler(self, node):
+            if node.name:
+                defined.add(node.name)
+            self.generic_visit(node)
+
+    V().visit(tree)
+    loaded_in_func = set().union(*(f["loaded"] for f in funcs)) if funcs else set()
+    funcs.append({"name": None, "assigned": set(), "loaded": loaded_in_func, "has_return": True,
+                  "line": 0, "_scope": True})
+    return defined, loaded, funcs
+
+
+def _builtin_names() -> set[str]:
+    import builtins
+
+    return set(dir(builtins)) | {"display", "get_ipython", "__name__", "__file__"}
+
+
+def detect_suspects(cells: list[str], blank_idx: set[int]) -> list[dict]:
+    """빈칸으로 잡히지 않았지만 채워야 실행되는 셀 (advisory — 판단은 fill 이).
+
+    - undefined-name: 참조하지만 노트북 어디에서도 정의되지 않고, 어느 빈칸 셀의
+      주석에도 등장하지 않는 이름 (빈칸 셀이 정의할 이름은 제외)
+    - unused-local: return 이 없는 함수 안에서 대입만 하고 한 번도 읽지 않는
+      지역 이름 (`prompt = ...` 로 끝나고 LLM 호출이 빠진 노드 함수)
+    """
+    builtins_ = _builtin_names()
+    per = [_names_in_code(c) for c in cells]
+    defined_anywhere: set[str] = set().union(*(d for d, _, _ in per)) if per else set()
+    blank_text = "\n".join(cells[i] for i in blank_idx if i < len(cells))
+    out = []
+    for i, (defined, loaded, funcs) in enumerate(per):
+        if i in blank_idx:
+            continue
+        in_func = next((f["loaded"] for f in funcs if f.get("_scope")), set())
+        # 직전 3개 코드 셀 안에 빈칸이 있으면, 모듈 수준 참조는 그 빈칸이 정의할
+        # 이름일 가능성이 높다 (`history = ...` 를 채울 빈 셀 다음의 `history` 표시 셀)
+        near_blank = any(j in blank_idx for j in range(max(0, i - 3), i))
+        undefined = sorted(
+            n for n in loaded
+            if n not in builtins_ and n not in defined_anywhere
+            and not re.search(rf"\b{re.escape(n)}\b", blank_text)
+            and (n in in_func or not near_blank)
+        )
+        if undefined:
+            out.append({"cell": i, "kind": "undefined-name", "names": undefined})
+        for f in funcs:
+            if f.get("_scope"):
+                continue
+            unused = sorted(n for n in f["assigned"] - f["loaded"] if not n.startswith("_"))
+            if not f["has_return"] and unused:
+                out.append({"cell": i, "kind": "unused-local", "func": f["name"], "names": unused})
+    return out
+
+
+def undefined_names(cells: list[str]) -> list[dict]:
+    """채운 노트북의 실행 가능성 게이트: 노트북 어디에서도 정의되지 않은 참조 이름.
+
+    순서는 따지지 않는다(강사가 셀을 오가며 실행하므로) — "어디에도 없음" 만 잡는다.
+    """
+    builtins_ = _builtin_names()
+    per = [_names_in_code(c) for c in cells]
+    defined_anywhere: set[str] = set().union(*(d for d, _, _ in per)) if per else set()
+    out = []
+    for i, (_, loaded, _) in enumerate(per):
+        names = sorted(n for n in loaded if n not in builtins_ and n not in defined_anywhere)
+        if names:
+            out.append({"cell": i, "names": names})
+    return out
+
+
+def notebook_code_cells(path: Path) -> list[tuple[int, str, dict]]:
+    """(셀 인덱스, 소스, 셀 dict) — code 셀만."""
+    nb = json.loads(Path(path).read_text(encoding="utf-8"))
+    out = []
+    for i, c in enumerate(nb.get("cells") or []):
+        if c.get("cell_type") != "code":
+            continue
+        src = c.get("source") or ""
+        if isinstance(src, list):
+            src = "".join(src)
+        out.append((i, src, c))
+    return out
+
+
+def syntax_errors(cells: list[tuple[int, str]]) -> list[dict]:
+    out = []
+    for i, src in cells:
+        try:
+            compile(_mask_magics(src), f"<cell {i}>", "exec")
+        except SyntaxError as e:
+            out.append({"cell": i, "error": f"{e.msg} (line {e.lineno})"})
+        except (ValueError, TypeError):
+            pass
+    return out
+
+
+def detect_blanks(path: Path, kind: str | None = None) -> dict:
+    """notebook(ipynb) / code 파일의 빈칸 단위를 센다.
+
+    반환: {file, kind, units, blanks, items: [{cell, kind, head, trailing?, slots?}],
+           suspects: [{cell, kind, names, func?}], no_video: [cell...]}
+    cell 은 nbformat cells 배열의 0-기반 인덱스 (코드 파일은 0 하나).
+
+    - `trailing`: markdown 헤더(또는 노트북 끝) 직전의 빈 셀. 강사가 채우는 자리가
+      아니라 스크래치 셀일 수 있어 fill 은 근거가 없으면 `no-video` 태그를
+      달아 비워 둘 수 있다 — 태그가 붙은 꼬리 빈 셀은 blanks 에서 제외(no_video).
+    - `suspects`: 빈칸은 아니지만 미정의 이름·미사용 지역변수로 보아 채워야
+      실행되는 셀 후보. blanks 에 세지 않는다 — fill 이 확인하고 판단.
+    """
+    path = Path(path)
+    kind = kind or ("notebook" if path.suffix.lower() == ".ipynb" else "code")
+    items = []
+    suspects: list[dict] = []
+    no_video: list[int] = []
+    if kind == "notebook":
+        nb = json.loads(path.read_text(encoding="utf-8"))
+        cells = nb.get("cells") or []
+        lang = ((nb.get("metadata") or {}).get("kernelspec") or {}).get("language", "python")
+        python = str(lang).lower().startswith("py")
+        units = 0
+        code_src: list[str] = []
+        code_idx: list[int] = []
+        for i, c in enumerate(cells):
+            if c.get("cell_type") != "code":
+                continue
+            units += 1
+            src = c.get("source") or ""
+            if isinstance(src, list):
+                src = "".join(src)
+            code_src.append(src)
+            code_idx.append(i)
+            k = classify_blank(src, python)
+            if not k:
+                continue
+            nxt = cells[i + 1].get("cell_type") if i + 1 < len(cells) else None
+            trailing = k == "empty" and nxt in (None, "markdown")
+            tags = ((c.get("metadata") or {}).get("tags") or [])
+            if trailing and NO_VIDEO_TAG in tags:
+                no_video.append(i)
+                continue
+            head = next((ln.strip() for ln in src.splitlines() if ln.strip()), "")
+            item = {"cell": i, "kind": k, "head": head[:80]}
+            if trailing:
+                item["trailing"] = True
+            if k == "comment-slot":
+                lines = src.splitlines()
+                item["slots"] = [lines[j].strip()[:60] for j in _comment_slots(lines)][:4]
+            items.append(item)
+        if python:
+            blank_pos = {code_idx.index(it["cell"]) for it in items}
+            for s in detect_suspects(code_src, blank_pos):
+                s["cell"] = code_idx[s["cell"]]
+                suspects.append(s)
+    else:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        units = 1
+        python = path.suffix.lower() in (".py", ".pyw", "")
+        k = classify_blank(text, python=python)
+        if k:
+            head = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+            items.append({"cell": 0, "kind": k, "head": head[:80]})
+        elif python:
+            suspects = detect_suspects([text], set())
+    return {"file": str(path), "kind": kind, "units": units,
+            "blanks": len(items), "items": items,
+            "suspects": suspects, "no_video": no_video}
+
+
 def resolve_materials(ws: Path, course: dict, ch: str | None, role: str | None) -> list[dict]:
+    """자료 글롭 해석 + 챕터 매핑 + **유효 role** 판정.
+
+    entry.role 은 유효 role — 선언이 reference 라도 notebook/code 에서 빈칸이
+    검출되면 fill 이다 (blanks: ignore 로 끄지 않는 한). 선언값은 declared_role.
+    --role 필터도 유효 role 기준이라 ingest 는 빈칸 자료를 건드리지 않고
+    fill-materials 가 가져간다.
+    """
     out = []
     for m in course["materials"]:
-        if role and m["role"] != role:
-            continue
         for f in resolve_glob(ws, m["path"]):
             chapter: str | None
             if m["map"] == "by_filename":
@@ -221,9 +645,32 @@ def resolve_materials(ws: Path, course: dict, ch: str | None, role: str | None) 
                         break
             else:  # by_toc — 페이지↔타임라인 정렬(slide_timeline)로 하류에서 확정
                 chapter = None
+
+            declared = m["role"]
+            effective = declared
+            blanks: int | None = None
+            blank_cells: list[int] = []
+            suspect_cells: list[int] = []
+            if (m["kind"] in ("notebook", "code") and declared in ("reference", "fill")
+                    and m.get("blanks", "detect") != "ignore"):
+                try:
+                    rep = detect_blanks(f, m["kind"])
+                    blanks = rep["blanks"]
+                    blank_cells = [it["cell"] for it in rep["items"]]
+                    suspect_cells = sorted({s["cell"] for s in rep["suspects"]})
+                except (OSError, ValueError, UnicodeDecodeError):
+                    blanks = None  # 읽기/파싱 불가 → 선언 role 유지
+                if declared == "reference" and blanks:
+                    effective = "fill"
+            if role and effective != role:
+                continue
             entry = {
                 "kind": m["kind"],
-                "role": m["role"],
+                "role": effective,
+                "declared_role": declared,
+                "blanks": blanks,
+                "blank_cells": blank_cells,
+                "suspect_cells": suspect_cells,
                 "map": m["map"],
                 "file": str(f),
                 "chapter": chapter,
@@ -231,6 +678,86 @@ def resolve_materials(ws: Path, course: dict, ch: str | None, role: str | None) 
             if ch is None or chapter == ch or (chapter is None and m["map"] == "by_toc"):
                 out.append(entry)
     return out
+
+
+def promoted_materials(entries: list[dict]) -> list[dict]:
+    """선언은 reference 인데 빈칸 검출로 fill 이 된 자료."""
+    return [e for e in entries if e["role"] == "fill" and e["declared_role"] == "reference"]
+
+
+def notice_promotions(entries: list[dict]):
+    for e in promoted_materials(entries):
+        print(f"[l2m] notice: {e['file']}: role: reference 로 선언됐지만 빈칸 셀 "
+              f"{e['blanks']}개 검출 (cells {e['blank_cells'][:8]}"
+              f"{'…' if len(e['blank_cells']) > 8 else ''}) → fill 로 처리. "
+              f"의도된 빈 셀이면 course.yaml 해당 materials 항목에 `blanks: ignore`",
+              file=sys.stderr)
+
+
+# ── docs 파일 / 커맨드 산출물 검사 (verify_checks · run_batch 공용) ────
+
+def doc_files(course: dict, ch: str) -> list[Path]:
+    docs = Path(course["paths"]["docs"])
+    pattern = course["output"]["filename"]
+    glob = (pattern.replace("{ch}", ch).replace("{nn}", "[0-9]*")
+                   .replace("{slug}", "*").replace("{{", "{").replace("}}", "}"))
+    return sorted(docs.glob(glob))
+
+
+def stage_check(ws: Path, course: dict, ch: str, cmd: str) -> dict:
+    """커맨드가 남겨야 할 산출물이 있는지 — 프로세스 exit 0 만으로는 완료를 알 수 없다.
+
+    커맨드가 "중단 — 선행 단계 누락" 같은 보고만 하고 정상 종료해도 배치가
+    완료로 기록하면 재실행 때 영원히 스킵된다. 배치는 이 검사를 통과해야 mark 한다.
+    """
+    build = Path(course["paths"]["build"]) / ch
+    missing: list[str] = []
+    mats = resolve_materials(ws, course, ch, None)
+    in_ch = [m for m in mats if m["chapter"] == ch or (m["chapter"] is None and m["map"] == "by_toc")]
+    if cmd == "ingest":
+        refs = [m for m in in_ch if m["role"] == "reference"]
+        if refs and not list((build / "ingested").glob("*.md")):
+            missing.append(f"ingested/*.md (reference 자료 {len(refs)}개)")
+    elif cmd == "fill-materials":
+        fills = [m for m in in_ch if m["role"] == "fill" and m["chapter"] == ch]
+        if fills:
+            filled = sorted(build.glob("practice_filled*"))
+            if not filled:
+                missing.append(f"practice_filled.* (fill 자료 {len(fills)}개)")
+            # 파일명은 NFC 로 비교 — macOS 원본(NFD)과 ingest 산출(NFC)이 다르다
+            ingested_names = {unicodedata.normalize("NFC", f.name)
+                              for f in (build / "ingested").glob("*.md")}
+            for m in fills:
+                stem = unicodedata.normalize("NFC", Path(m["file"]).stem)
+                if not any(f"{k}-{stem}.md" in ingested_names for k in ("notebook", "code")):
+                    missing.append(f"ingested/notebook-{stem}.md")
+            for f in filled:
+                if f.suffix.lower() in (".ipynb", ".py"):
+                    try:
+                        rep = detect_blanks(f)
+                    except (OSError, ValueError):
+                        continue
+                    if rep["blanks"]:
+                        missing.append(f"{f.name}: 잔여 빈칸 {rep['blanks']}개 "
+                                       f"(cells {[i['cell'] for i in rep['items']][:8]})")
+    elif cmd == "make-notes":
+        if not (build / "notes.md").exists():
+            missing.append("notes.md")
+        mp = build / "manifest.json"
+        try:
+            if not json.loads(mp.read_text(encoding="utf-8")).get("sections"):
+                missing.append("manifest.sections (sections-sync 미실행)")
+        except (OSError, ValueError):
+            missing.append("manifest.json")
+    elif cmd == "merge":
+        if not doc_files(course, ch):
+            missing.append(f"docs/{ch}-*.md")
+    elif cmd == "verify":
+        if not (Path(course["paths"]["build"]) / "logs" / f"verify-{ch}.json").exists():
+            missing.append(f"logs/verify-{ch}.json")
+    else:
+        raise CourseError(f"stage-check: 알 수 없는 커맨드 {cmd!r}")
+    return {"ch": ch, "cmd": cmd, "ok": not missing, "missing": missing}
 
 
 # ── 지문 / 해시 (증분 처리, 원본 불변 검사) ─────────────────────────────
@@ -312,14 +839,353 @@ def transcript_violations(m: dict, verify_cfg: dict) -> list[str]:
     return v
 
 
+# ── fill-materials 근거 감사 / 근거 슬라이스 (§8.4 — 채운 코드가 정말 영상에서 왔는가) ─
+
+_STR_LIT_RE = re.compile(
+    r'(?:[fFrRbBuU]{0,2})(?:"{3}(.*?)"{3}|\'{3}(.*?)\'{3}|"((?:[^"\\\n]|\\.)*)"|\'((?:[^\'\\\n]|\\.)*)\')',
+    re.S)
+_IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]{3,}\b")
+_KO_WORD_RE = re.compile(r"[가-힣]{2,}|[A-Za-z_][A-Za-z0-9_]{2,}")
+
+
+def norm_text(s: str) -> str:
+    """대조용 정규화: NFC + 공백·구두점 제거 + 소문자. OCR/전사의 띄어쓰기 차이를 흡수."""
+    s = unicodedata.normalize("NFC", s)
+    return re.sub(r"[\s\W_]+", "", s).lower()
+
+
+def text_supported(literal: str, corpus: str, chunk: int = 8, ratio: float = 0.7) -> bool:
+    """리터럴이 corpus 에 (거의) 그대로 있는가. 긴 문자열은 8자 조각의 70% 이상."""
+    n = norm_text(literal)
+    if len(n) < 4:
+        return True
+    if len(n) <= 12 or n in corpus:
+        return n in corpus
+    chunks = [n[i:i + chunk] for i in range(0, len(n) - chunk + 1, chunk)] or [n]
+    return sum(1 for c in chunks if c in corpus) / len(chunks) >= ratio
+
+
+def _strip_comments(src: str) -> list[str]:
+    return [ln for ln in src.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+
+
+def _literals_and_idents(lines: list[str]) -> tuple[list[str], set[str]]:
+    code = "\n".join(lines)
+    lits = []
+    for m in _STR_LIT_RE.finditer(code):
+        s = next(g for g in m.groups() if g is not None).strip()
+        if len(norm_text(s)) >= 4:
+            lits.append(s)
+    idents = {m.group(0) for m in _IDENT_RE.finditer(_STR_LIT_RE.sub(" ", code))}
+    return lits, idents
+
+
+def notebook_outputs_text(path: Path) -> str:
+    nb = json.loads(Path(path).read_text(encoding="utf-8"))
+    out = []
+    for c in nb.get("cells") or []:
+        for o in c.get("outputs") or []:
+            t = o.get("text") or (o.get("data") or {}).get("text/plain") or ""
+            out.append("".join(t) if isinstance(t, list) else str(t))
+    return "\n".join(out)
+
+
+def filled_path_for(build_ch: Path, material_file: Path, n_fill: int) -> Path | None:
+    """fill 자료 → practice_filled 경로 (자료가 하나면 practice_filled.<ext>)."""
+    ext = material_file.suffix
+    cands = [build_ch / f"practice_filled-{material_file.stem}{ext}"]
+    if n_fill == 1:
+        cands += sorted(build_ch.glob(f"practice_filled{ext}")) + sorted(build_ch.glob("practice_filled.*"))
+    nfc = lambda p: unicodedata.normalize("NFC", p.name)  # noqa: E731
+    for c in cands:
+        for f in build_ch.glob("practice_filled*"):
+            if nfc(f) == unicodedata.normalize("NFC", c.name):
+                return f
+    return None
+
+
+def chapter_corpora(build_ch: Path) -> tuple[str, str]:
+    """(전사 corpus, OCR corpus) — 정규화된 문자열."""
+    tr = build_ch / "transcript.txt"
+    transcript = norm_text(re.sub(r"^\[\d+\] ", "", tr.read_text(encoding="utf-8"), flags=re.M)) if tr.exists() else ""
+    ocr = norm_text("\n".join(
+        p.read_text(encoding="utf-8", errors="replace") for p in sorted((build_ch / "frames_ocr").glob("*.txt"))
+    )) if (build_ch / "frames_ocr").exists() else ""
+    return transcript, ocr
+
+
+def fill_audit_notebook(original: Path, filled: Path, transcript: str, ocr: str) -> dict:
+    """채운 셀마다 새 리터럴·식별자의 근거를 대조하고 근거 표식을 판독한다."""
+    O = {i: (s, c) for i, s, c in notebook_code_cells(original)}
+    F = {i: (s, c) for i, s, c in notebook_code_cells(filled)}
+    nb_corpus = norm_text("\n".join(s for s, _ in O.values()) + "\n" + notebook_outputs_text(original))
+    video = transcript + "\n" + ocr
+    cells = []
+    for i, (fs, fc) in F.items():
+        os_ = O.get(i, ("", {}))[0]
+        if os_ == fs:
+            continue
+        orig_lines = set(_strip_comments(os_))
+        added = [ln for ln in _strip_comments(fs) if ln not in orig_lines]
+        lits, idents = _literals_and_idents(added)
+        _, idents_o = _literals_and_idents(_strip_comments(os_))
+        idents -= idents_o
+        tags = sorted({m.group(3) for m in EVIDENCE_RE.finditer(fs)})
+        ts = [int(m.group(2)) for m in EVIDENCE_RE.finditer(fs)] or \
+             [int(m.group(2)) for m in ANCHOR_RE.finditer(fs)]
+        if NOTE_NO_VIDEO_RE.search(fs):
+            evidence = "맥락"
+        elif "화면" in tags:
+            evidence = "화면"
+        elif "음성" in tags:
+            evidence = "음성"
+        elif "자료" in tags:
+            evidence = "자료"
+        else:
+            evidence = "미표기"
+        flines = fs.splitlines()
+        unsupported, unmarked, screen_bad = [], [], []
+        for lit in lits:
+            if text_supported(lit, video) or text_supported(lit, nb_corpus):
+                if evidence == "화면" and not text_supported(lit, ocr) and not text_supported(lit, nb_corpus):
+                    screen_bad.append(lit)
+                continue
+            unsupported.append(lit)
+            # 그 리터럴이 있는 줄 또는 바로 위 줄에 ⚠ 문구 추정 표식이 있는가
+            marked = False
+            for k, ln in enumerate(flines):
+                if lit[:20] in ln:
+                    if LITERAL_GUESS_RE.search(ln) or (k > 0 and LITERAL_GUESS_RE.search(flines[k - 1])):
+                        marked = True
+                    break
+            if not marked and evidence != "맥락":
+                unmarked.append(lit)
+        ident_unsup = sorted(n for n in idents if not text_supported(n, video) and not text_supported(n, nb_corpus))
+        tags_meta = ((fc.get("metadata") or {}).get("tags") or [])
+        cells.append({
+            "cell": i, "evidence": evidence, "t": ts[:3],
+            "literals": len(lits), "unsupported_literals": unsupported,
+            "unmarked_literals": unmarked, "screen_claim_unsupported": screen_bad,
+            "unsupported_identifiers": ident_unsup,
+            "deviation": bool(DEVIATION_RE.search(fs)),
+            "tags": tags_meta,
+        })
+    by_ev: dict[str, int] = {}
+    for c in cells:
+        by_ev[c["evidence"]] = by_ev.get(c["evidence"], 0) + 1
+    rep = detect_blanks(filled)
+    summary = {
+        "changed_cells": len(cells),
+        "by_evidence": by_ev,
+        "unsupported_literals": sum(len(c["unsupported_literals"]) for c in cells),
+        "unmarked_literals": sum(len(c["unmarked_literals"]) for c in cells),
+        "screen_claims_unsupported": sum(len(c["screen_claim_unsupported"]) for c in cells),
+        "deviations": sum(1 for c in cells if c["deviation"]),
+        "context_cells": [c["cell"] for c in cells if c["evidence"] == "맥락"],
+        "unlabeled_cells": [c["cell"] for c in cells if c["evidence"] == "미표기"],
+        "no_video_cells": rep["no_video"],
+        "residual_blanks": rep["blanks"],
+        "residual_suspects": [(s["cell"], s["kind"]) for s in rep["suspects"]],
+        "syntax_errors": syntax_errors([(i, s) for i, s, _ in notebook_code_cells(filled)]),
+        "undefined_names": undefined_names([s for _, s, _ in notebook_code_cells(filled)]),
+    }
+    return {"original": str(original), "filled": str(filled), "cells": cells, "summary": summary}
+
+
+def fill_audit(ws: Path, course: dict, ch: str) -> list[dict]:
+    build_ch = Path(course["paths"]["build"]) / ch
+    fills = [m for m in resolve_materials(ws, course, ch, "fill") if m["chapter"] == ch]
+    transcript, ocr = chapter_corpora(build_ch)
+    out = []
+    for m in fills:
+        if m["kind"] != "notebook":
+            continue
+        orig = Path(m["file"])
+        filled = filled_path_for(build_ch, orig, len(fills))
+        if not filled:
+            out.append({"original": str(orig), "filled": None, "cells": [], "summary": {"error": "practice_filled 없음"}})
+            continue
+        out.append(fill_audit_notebook(orig, filled, transcript, ocr))
+    return out
+
+
+def audit_ok(reports: list[dict]) -> bool:
+    for r in reports:
+        s = r.get("summary") or {}
+        if s.get("error") or s.get("unmarked_literals") or s.get("unlabeled_cells") \
+                or s.get("screen_claims_unsupported") or s.get("syntax_errors") or s.get("residual_blanks"):
+            return False
+    return True
+
+
+def _keywords_for_cell(cells: list[dict], idx: int) -> list[str]:
+    """빈칸 셀의 검색어: 셀 자체의 식별자·주석 단어 + 직전 markdown 헤더 단어."""
+    src = cells[idx].get("source") or ""
+    src = "".join(src) if isinstance(src, list) else src
+    words = set()
+    for m in _KO_WORD_RE.finditer(src):
+        w = m.group(0)
+        if w.lower() not in {"import", "from", "self", "return", "print", "def", "class", "state", "none", "true", "false"}:
+            words.add(w)
+    for j in range(idx - 1, -1, -1):
+        if cells[j].get("cell_type") == "markdown":
+            md = cells[j].get("source") or ""
+            md = "".join(md) if isinstance(md, list) else md
+            head = next((ln for ln in md.splitlines() if ln.strip().startswith("#")), md[:80])
+            words.update(m.group(0) for m in _KO_WORD_RE.finditer(head))
+            break
+    return sorted(words, key=len, reverse=True)[:24]
+
+
+def fill_context(course: dict, ch: str, notebook: Path, cells_wanted: list[int] | None,
+                 after: int | None = None, window: int = 240) -> list[dict]:
+    """빈칸(+의심) 셀마다 전사 창과 OCR 프레임을 잘라 준다 — fill 이 전사 전체를 뒤지지 않게."""
+    build_ch = Path(course["paths"]["build"]) / ch
+    nb = json.loads(Path(notebook).read_text(encoding="utf-8"))
+    cells = nb.get("cells") or []
+    rep = detect_blanks(Path(notebook))
+    targets = cells_wanted or sorted({it["cell"] for it in rep["items"]} | {s["cell"] for s in rep["suspects"]})
+    entries = parse_transcript(build_ch / "transcript.txt") if (build_ch / "transcript.txt").exists() else []
+    manifest_p = build_ch / "manifest.json"
+    frames = json.loads(manifest_p.read_text(encoding="utf-8")).get("frames", []) if manifest_p.exists() else []
+    ocr_texts = {}
+    for f in frames:
+        if f.get("ocr"):
+            p = build_ch / f["ocr"]
+            if p.exists():
+                ocr_texts[f["file"]] = p.read_text(encoding="utf-8", errors="replace")
+    out = []
+    for idx in targets:
+        if idx >= len(cells):
+            continue
+        kws = _keywords_for_cell(cells, idx)
+        nk = [norm_text(k) for k in kws]
+        scored = []
+        for t, text in entries:
+            if after is not None and t < after:
+                continue
+            nt = norm_text(text)
+            hits = sum(1 for k in nk if k and k in nt)
+            if hits:
+                scored.append((t, hits))
+        best_t, best_score = None, 0
+        for t, _ in scored:
+            s = sum(h for tt, h in scored if t <= tt < t + window)
+            if s > best_score:
+                best_t, best_score = t, s
+        lines, ocr_hits = [], []
+        if best_t is not None:
+            lo, hi = best_t - 60, best_t + window + 60
+            lines = [f"[{t}] {x}" for t, x in entries if lo <= t <= hi]
+            for f in frames:
+                if lo <= f["t"] <= hi and f["file"] in ocr_texts:
+                    nt = norm_text(ocr_texts[f["file"]])
+                    h = sum(1 for k in nk if k and k in nt)
+                    ocr_hits.append({"file": f["file"], "t": f["t"], "kind": f.get("kind"), "keyword_hits": h})
+        kind = next((it["kind"] for it in rep["items"] if it["cell"] == idx),
+                    next((s["kind"] for s in rep["suspects"] if s["cell"] == idx), "?"))
+        out.append({"cell": idx, "kind": kind, "keywords": kws, "t_window": [best_t, (best_t or 0) + window] if best_t is not None else None,
+                    "score": best_score, "transcript": lines, "frames": ocr_hits})
+    return out
+
+
+def render_fill_context(ctx: list[dict], video_id: str = "") -> str:
+    out = []
+    for c in ctx:
+        hdr = f"## cell {c['cell']} ({c['kind']})"
+        if c["t_window"]:
+            t0 = c["t_window"][0]
+            hdr += f" — t≈{t0} ({t0 // 3600}:{t0 % 3600 // 60:02d}:{t0 % 60:02d})"
+            if video_id:
+                hdr += f" https://youtu.be/{video_id}?t={t0}"
+        out.append(hdr)
+        out.append(f"keywords: {', '.join(c['keywords'][:12])}")
+        if not c["t_window"]:
+            out.append("_전사에서 검색어 일치 구간 없음 — 영상 미등장 후보. 앞뒤 셀의 t 로 좁혀 다시 볼 것._")
+        for f in c["frames"]:
+            out.append(f"- frame {f['file']} t={f['t']} kind={f['kind']} hits={f['keyword_hits']}")
+        if c["transcript"]:
+            out.append("```")
+            out.extend(c["transcript"])
+            out.append("```")
+        out.append("")
+    return "\n".join(out)
+
+
+# ── 세션 한도(429) 대기 계산 — run_batch 가 리셋 시각까지 잠들 수 있게 ────
+
+_RESET_RE = re.compile(r"resets?\s*(?:at\s*)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([^)]+)\))?", re.I)
+
+
+def limit_wait_seconds(text: str, now: datetime | None = None, buffer: int = 120) -> int | None:
+    """'resets 2pm (Asia/Seoul)' 같은 문구에서 다음 리셋까지 초. 못 읽으면 None."""
+    m = _RESET_RE.search(text or "")
+    if not m:
+        return None
+    hour = int(m.group(1))
+    minute = int(m.group(2) or 0)
+    ampm = (m.group(3) or "").lower()
+    if ampm == "pm" and hour < 12:
+        hour += 12
+    if ampm == "am" and hour == 12:
+        hour = 0
+    tz = None
+    if m.group(4):
+        try:
+            from zoneinfo import ZoneInfo
+            tz = ZoneInfo(m.group(4).strip())
+        except Exception:  # noqa: BLE001 — 알 수 없는 tz 는 로컬로
+            tz = None
+    now = now or datetime.now(tz).astimezone(tz) if tz else (now or datetime.now().astimezone())
+    target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if target <= now:
+        from datetime import timedelta
+        target += timedelta(days=1)
+    return int((target - now).total_seconds()) + buffer
+
+
+# ── OCR 기반 프레임 중복 제거 (주기 샘플링 캡처의 후처리) ────────────────
+
+def ocr_dedup(frames: list[dict], texts: dict[str, str], threshold: float = 0.97) -> list[dict]:
+    """시간순으로 직전 **채택** 프레임과 OCR 텍스트 유사도가 threshold 이상이면 dup_of.
+
+    타이핑 화면은 phash 로는 거의 같은 그림이라 주기 샘플링 프레임을 걸러내지
+    못한다 — 글자가 바뀌었는지는 OCR 텍스트로 봐야 한다. 둘 다 OCR 이 비면 중복.
+    """
+    import difflib
+
+    out = []
+    last_file, last_norm = None, None
+    for f in sorted(frames, key=lambda x: x["t"]):
+        f = dict(f)
+        f.pop("dup_of", None)
+        n = norm_text(texts.get(f["file"], ""))[:3000]
+        if last_file is not None:
+            if not n and not last_norm:
+                same = True
+            elif not n or not last_norm:
+                same = False
+            else:
+                same = difflib.SequenceMatcher(None, n, last_norm, autojunk=False).ratio() >= threshold
+            if same:
+                f["dup_of"] = last_file
+                out.append(f)
+                continue
+        last_file, last_norm = f["file"], n
+        out.append(f)
+    return out
+
+
 # ── 프레임 kind 1차 분류 (build_manifest 가 기록, 커맨드가 선별에 사용) ─
 
 CODE_TOKEN_RE = re.compile(
-    r"[{};]|::|->|=>|==|!=|</|/>"
+    r"[{};]|::|->|=>|==|!=|</|/>|\(\)|\[\]"
     r"|\b(?:def|class|import|from|return|const|let|var|void|int|float|bool"
     r"|include|public|private|static|template|namespace|struct|enum|impl|fn"
-    r"|for|while|try|except|catch)\b"
+    r"|for|while|try|except|catch|lambda|elif|None|True|False)\b"
+    r"|\b\w+\.\w+\(|\b\w+\([^)]*\)|^\s*\w+\s*=\s*\S|^\s*#\s*\S"
 )
+CODE_MIN_HITS = 8  # UI 크롬(메뉴·목차)이 많은 Colab 화면도 코드 줄이 이만큼이면 code
 
 
 def classify_frame_kind(ocr_text: str | None, pdf_page: int | None) -> str:
@@ -340,7 +1206,8 @@ def classify_frame_kind(ocr_text: str | None, pdf_page: int | None) -> str:
     if len(lines) < 4:
         return "unknown"
     hits = sum(1 for ln in lines if CODE_TOKEN_RE.search(ln))
-    return "code" if hits / len(lines) >= 0.4 else "unknown"
+    # 비율 또는 절대 수 — 노트북 화면은 메뉴·목차 줄이 코드 줄보다 많다
+    return "code" if hits / len(lines) >= 0.4 or hits >= CODE_MIN_HITS else "unknown"
 
 
 # ── build/state.json ────────────────────────────────────────────────────
@@ -440,7 +1307,31 @@ def main(argv=None):
 
     p = sub.add_parser("materials")
     p.add_argument("--ch")
-    p.add_argument("--role", choices=["reference", "fill", "asset"])
+    p.add_argument("--role", choices=["reference", "fill", "asset"],
+                   help="유효 role 기준 (reference 선언 + 빈칸 검출 = fill)")
+
+    p = sub.add_parser("blanks", help="빈칸(스텁) 셀 검출 — 하나라도 있으면 exit 1")
+    p.add_argument("paths", nargs="+")
+    p.add_argument("--kind", choices=["notebook", "code"])
+
+    p = sub.add_parser("fill-audit", help="채운 실습의 근거 감사 — 미표기 셀·미표식 리터럴 있으면 exit 1")
+    p.add_argument("ch")
+
+    p = sub.add_parser("fill-context", help="빈칸·의심 셀별 전사 창 + OCR 프레임 슬라이스 (markdown)")
+    p.add_argument("ch")
+    p.add_argument("--notebook", help="대상 노트북 (기본: 챕터의 fill 자료 첫 번째)")
+    p.add_argument("--cells", help="셀 번호 쉼표 목록 (기본: 검출된 빈칸+의심 셀 전부)")
+    p.add_argument("--after", type=int, help="이 절대 초 이후만 검색 (앞 셀의 t)")
+    p.add_argument("--window", type=int, default=240)
+    p.add_argument("--json", action="store_true")
+
+    p = sub.add_parser("limit-wait", help="429 결과 json 의 리셋 문구 → 대기 초 (못 읽으면 exit 1)")
+    p.add_argument("--result-json")
+    p.add_argument("--text")
+
+    p = sub.add_parser("stage-check", help="커맨드 산출물 존재 검사 — 미비면 exit 1")
+    p.add_argument("ch")
+    p.add_argument("command", choices=["ingest", "fill-materials", "make-notes", "merge", "verify"])
 
     p = sub.add_parser("chapters")
     p.add_argument("--ids", action="store_true", help="챕터 id 만 한 줄씩 출력")
@@ -472,6 +1363,31 @@ def main(argv=None):
     if args.cmd == "slugify":
         print(slugify(args.text))
         return
+    if args.cmd == "blanks":
+        reports = []
+        for raw in args.paths:
+            try:
+                reports.append(detect_blanks(Path(raw), args.kind))
+            except (OSError, ValueError) as e:
+                die(f"{raw}: 읽기/파싱 실패 ({e})")
+        print(json.dumps(reports, ensure_ascii=False, indent=2))
+        sys.exit(1 if any(r["blanks"] for r in reports) else 0)
+
+    if args.cmd == "limit-wait":
+        text = args.text or ""
+        if args.result_json:
+            try:
+                d = json.loads(Path(args.result_json).read_text(encoding="utf-8"))
+            except (OSError, ValueError) as e:
+                die(f"{args.result_json}: {e}")
+            text = " ".join(str(d.get(k, "")) for k in ("result", "error", "message"))
+            if d.get("api_error_status") not in (429, "429") and "limit" not in text.lower():
+                die("429/한도 오류가 아님", 1)
+        secs = limit_wait_seconds(text)
+        if secs is None:
+            die("리셋 시각을 읽을 수 없음", 1)
+        print(secs)
+        return
 
     try:
         ws = find_workspace(args.workspace)
@@ -483,6 +1399,9 @@ def main(argv=None):
         print(json.dumps(obj, ensure_ascii=False, indent=2))
 
     if args.cmd == "validate":
+        entries = resolve_materials(ws, course, None, None)
+        promoted = promoted_materials(entries)
+        notice_promotions(entries)
         emit({
             "ok": True,
             "workspace": str(ws),
@@ -491,6 +1410,9 @@ def main(argv=None):
             "videos": len(course["videos"]),
             "content_type": course["content_type"],
             "materials": len(course["materials"]),
+            "material_files": {r: sum(1 for e in entries if e["role"] == r)
+                               for r in ("reference", "fill", "asset")},
+            "promoted_to_fill": [{"file": e["file"], "blanks": e["blanks"]} for e in promoted],
             "paths": course["paths"],
         })
     elif args.cmd == "config":
@@ -506,7 +1428,39 @@ def main(argv=None):
     elif args.cmd == "paths":
         emit(course["paths"])
     elif args.cmd == "materials":
-        emit(resolve_materials(ws, course, args.ch, args.role))
+        entries = resolve_materials(ws, course, args.ch, args.role)
+        notice_promotions(entries)
+        emit(entries)
+    elif args.cmd == "fill-audit":
+        reports = fill_audit(ws, course, args.ch)
+        emit(reports)
+        sys.exit(0 if reports and audit_ok(reports) else 1)
+    elif args.cmd == "fill-context":
+        if args.notebook:
+            nbp = Path(args.notebook)
+        else:
+            fills = [m for m in resolve_materials(ws, course, args.ch, "fill")
+                     if m["chapter"] == args.ch and m["kind"] == "notebook"]
+            if not fills:
+                die(f"{args.ch}: fill 노트북 없음", 1)
+            nbp = Path(fills[0]["file"])
+        wanted = [int(x) for x in args.cells.split(",")] if args.cells else None
+        ctx = fill_context(course, args.ch, nbp, wanted, args.after, args.window)
+        if args.json:
+            emit(ctx)
+        else:
+            mp = Path(course["paths"]["build"]) / args.ch / "manifest.json"
+            vid = ""
+            if mp.exists():
+                vid = (json.loads(mp.read_text(encoding="utf-8")).get("video") or {}).get("id", "")
+            print(render_fill_context(ctx, vid))
+    elif args.cmd == "stage-check":
+        try:
+            res = stage_check(ws, course, args.ch, args.command)
+        except CourseError as e:
+            die(str(e))
+        emit(res)
+        sys.exit(0 if res["ok"] else 1)
     elif args.cmd == "chapters":
         cp = Path(course["paths"]["build"]) / "chapters.json"
         if cp.exists():

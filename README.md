@@ -113,6 +113,15 @@ sources/
 채우기) / `asset`(변환 없이 링크만). 자료가 없어도 파이프라인은 동작한다 —
 영상만으로 노트가 생성되고, 프레임이 유일한 시각 근거가 된다.
 
+**빈칸 여부는 기계가 판정한다.** notebook/code 자료는 `l2m.py materials` 가
+빈칸 셀(빈 셀·주석만·본문 없는 `def`·`pass` 뿐인 함수·`foo(\n\n)`·구문 오류·
+단계 주석 아래가 비어 있는 주석 슬롯·TODO 표식)을
+세어, `role: reference` 로 선언했어도 빈칸이 있으면 `fill` 로 처리한다
+(`declared_role` 에 선언값 보존, 매 커맨드 진입 시 `[l2m] notice`). 강사가
+영상에서 채워 넣는 노트북은 TODO 표식 없이 시그니처·주석만 남아 있어 눈으로는
+완성본처럼 보이기 때문이다. 의도된 빈 셀은 해당 항목에 `blanks: ignore`.
+판정 확인: `uv run scripts/lib/l2m.py blanks sources/notebooks/*.ipynb`.
+
 이 시점 이후 **sources/ 는 읽기 전용**이다. 전처리가 전체 해시 스냅샷을 떠서
 verify 가 매번 불변을 검증한다.
 
@@ -247,7 +256,8 @@ bash /path/to/lecture2md/scripts/run_batch.sh ch2 ch7        # [--yes: 프롬프
 | 분량·커버리지 | notes_ratio 범위, 10분 버킷 커버리지 | REVIEW |
 | 프레임활용 | 프레임이 있는데 문서 이미지 0개 | REVIEW |
 | 시크릿 | 토큰·키 패턴 유출 스캔 | FAIL |
-| 실습완성 | role=fill 자료의 완성본이 docs 본문에 통합됐는지 | FAIL |
+| 실습완성 | fill 자료(선언 또는 빈칸 검출)의 완성본 존재·잔여 빈칸 0·구문 오류 0·docs 본문 통합 | FAIL |
+| 실습완성(근거) | 채운 셀의 근거 표식(`[화면]`/`[음성]`/`[자료]`/맥락)·전사/OCR 에 없는 문구의 `⚠ 문구 추정` 표식·`[화면]` 주장 대조(`l2m.py fill-audit`)·미정의 이름·맥락 셀의 가시 경고·실행 출력 반영 | REVIEW |
 | 하드랩 | 문단 중간 줄바꿈 (한 문단 = 한 줄 계약) | FAIL |
 
 전사 품질은 독립 실행도 가능: `uv run scripts/transcript_qa.py [chN]`
@@ -264,6 +274,9 @@ bash /path/to/lecture2md/scripts/run_batch.sh ch2 ch7        # [--yes: 프롬프
 | 챕터 경계가 이상함 | `build/chapters.proposed.json` 수정 → `preprocess.sh chapters --confirm`, 또는 course.yaml `chapters:` 에 수동 지정 (최우선) |
 | 완성 문서에 다이어그램이 빠짐 | `/lecture2md:add-frames chN` 으로 재생성 없이 증분 삽입 |
 | crv 캡처 도구 | 스텁 상태 — `L2M_CRV_CMD` 템플릿 주입 전까지 alt 폴백(scenedetect+phash) 자동 사용 |
+| 코드 화면 프레임이 수십 분씩 없음 | 타이핑 화면은 장면 전환이 없다 — `capture.sample_every_sec`(code/mixed 기본 30초) 주기 샘플링 + OCR 텍스트 중복 제거(`ocr_dedup_ratio`)로 `preprocess.sh --stage capture --force` 재캡처 |
+| 배치가 세션 한도(429)로 멈춤 | run_batch 가 결과 json 의 "resets …" 를 읽어 리셋까지 대기 후 재시도한다(최대 3회). 기다리지 않으려면 `L2M_BATCH_NO_WAIT=1` |
+| 채운 실습이 지어낸 것 같음 | `uv run scripts/lib/l2m.py fill-audit chN` — 셀별 근거 등급·전사/OCR 에 없는 문구·`[화면]` 주장 대조 결과를 보여 준다 |
 
 ## 7. 저장소 구조 (플러그인)
 
@@ -273,13 +286,15 @@ commands/                    슬래시 커맨드 7종 (init-course, ingest, make
                              fill-materials, merge, verify, add-frames)
 skills/lecture2md/           공통 규칙·계약 + content_type/kind 별 참조 문서
 scripts/                     전처리·정렬·검증·배치 (uv 인라인 스크립트)
-  lib/l2m.py                 course.yaml·state.json 유일 접근 계층 (CLI)
+  lib/l2m.py                 course.yaml·state.json 유일 접근 계층 (CLI) — blanks(빈칸·의심 셀 검출),
+                             fill-context(빈칸별 전사·OCR 슬라이스), fill-audit(채운 코드 근거 감사),
+                             limit-wait(429 리셋 대기 계산)
   preprocess.sh              전처리 8단계 드라이버 (멱등)
   transcript_qa.py           전사 품질 게이트
   verify_checks.py           결정론 검사 — exit PASS(0)/REVIEW(1)/FAIL(2)
   run_batch.sh               headless 배치 (재시도·재개·verify 게이트·비용 실측)
   cost_report.py             토큰·비용 실측 기록/보고 + 전체 강좌 외삽 추정
-  alt/                       capture 폴백 (scenedetect + phash)
+  alt/                       capture 폴백 (scenedetect + phash + 주기 샘플링)
 templates/                   course.yaml / CLAUDE.md / gitignore / settings.json
 tests/                       fixture 생성기 + 구조 자동 검증
 ```

@@ -32,8 +32,17 @@ argument-hint: "<YouTube URL> [워크스페이스 경로]"
    샘플 코드, 보조 md, 데이터)를 `sources/` 하위에 배치하라고 안내한다.
    배치 완료를 확인받은 뒤 `sources/` 를 스캔해 **materials 초안**을 제안:
    - 파일 확장자로 `kind` 추정 (pdf/notebook/code/md/dataset)
-   - `role` 제안: 슬라이드·문서·코드 → `reference`, 빈칸 ipynb → `fill`
-     (셀에 `TODO`/`빈칸`/`___` 패턴이 있으면 fill 후보), 데이터 → `asset`
+   - `role` 제안: 슬라이드·문서 → `reference`, 데이터 → `asset`.
+     **ipynb·코드는 눈으로 판단하지 말고 검출기로 정한다**:
+     ```bash
+     uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" blanks sources/notebooks/*.ipynb
+     ```
+     `blanks > 0` 이면 `fill`, 0 이면 `reference`. 강사가 영상에서 채워 넣는
+     노트북은 TODO 표식 없이 `def f():` 시그니처만·주석 한 줄만·빈 셀로 비어
+     있어 훑어봐서는 완성본처럼 보인다. 검출 결과(파일별 빈칸 수·셀 번호)를
+     사용자에게 보여 주고, 의도된 빈 셀이라 하면 그 항목에 `blanks: ignore`.
+     (선언이 틀려도 파이프라인은 검출 결과를 우선하지만, 선언과 실측이 다르면
+     매 커맨드마다 notice 가 뜬다 — 처음부터 맞게 적는 것이 낫다.)
    - `map` 제안: 파일명에 ch 번호가 있으면 `by_filename`, 슬라이드 pdf 는
      `by_toc`, 그 외 `manual` (+ `chapter_map` 골격)
    - 제안을 사용자에게 보여주고 확정 후 course.yaml `materials:` 에 기입

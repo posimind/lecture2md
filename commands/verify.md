@@ -14,10 +14,16 @@ uv run "${CLAUDE_PLUGIN_ROOT}/scripts/verify_checks.py" $ARGUMENTS
 
 검사 항목: 원본불변 / 분할무결성(과분할 포함) / 앵커형식 / provenance / 전사품질 /
 분량·커버리지 / 프레임활용 / 시크릿 / 하드랩 / 실습완성.
+`실습완성` 은 완성본 존재·잔여 빈칸·본문 통합(FAIL) 외에 **구문 오류(FAIL)**,
+미정의 이름·잔여 의심 셀, **근거 표식 없는 셀·표식 없는 추정 문구·`[화면]`
+주장인데 OCR 에 없는 문구**(`l2m.py fill-audit`), 맥락 작성/영상과 다름 셀의
+**가시 경고(`> ⚠️`) 누락**, 실행 출력 미반영(각 REVIEW)까지 본다.
 - **exit 2 (FAIL)**: 결과를 보고하고 **2단으로 진행하지 말라.** 원인별 수정
   주체를 안내 (문서 결함·하드랩·과분할 → `/lecture2md:merge` 재실행,
-  실습완성 → `/lecture2md:fill-materials` 후 make-notes·merge 재실행,
-  원본 오염 → 사용자 확인).
+  실습완성(미실행·잔여 빈칸·구문 오류·본문 미통합) → `/lecture2md:fill-materials`
+  후 make-notes·merge 재실행, 원본 오염 → 사용자 확인).
+- REVIEW 중 근거 표식·추정 문구는 fill-materials 가, 가시 경고·출력 반영은
+  merge 가 고칠 몫이다 — 보고에 주체를 적어라.
 - **exit 1 (REVIEW)**: `build/logs/review-$ARGUMENTS.md` 에 누적됨을 보고하고 2단 진행.
 - **exit 0 (PASS)**: 2단 진행.
 
@@ -30,6 +36,8 @@ uv run "${CLAUDE_PLUGIN_ROOT}/scripts/verify_checks.py" $ARGUMENTS
    존재만으로 판단하지 말고 내용 기준). 반영 안 된 자료·섹션을 나열.
 2. **[정합성]** transcript 에서 5~8개 구간을 표본 추출해 해당 docs 서술과
    대조. 사실 왜곡·수치 오류·코드 불일치 의심 구간을 표시.
+   실습 코드는 `[화면]` 셀 2~3개를 골라 해당 t 의 OCR 프레임과 **문자 단위**로
+   대조한다 (fill-audit 은 문구 존재만 보고, 값·연산자 차이는 못 본다).
 3. **[앵커표본]** 섹션 3개를 골라 앵커 t 시점의 transcript 내용과 섹션
    주제가 일치하는지 확인.
 

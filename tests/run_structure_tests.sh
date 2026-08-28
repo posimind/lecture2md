@@ -232,7 +232,7 @@ python3 - "$WS" <<'EOF'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]) / "docs" / "ch1-02-deep-dive.md"
 # 링크는 남기되 본문 통합 provenance 만 제거 — 깨진 링크 FAIL 과 섞이지 않게
-p.write_text(p.read_text().replace("<!-- src: notebooks/ch1.ipynb cell.2 -->",
+p.write_text(p.read_text().replace("<!-- src: notebooks/ch1.ipynb cell.1 -->",
                                    "실습 파일은 assets 에서 내려받는다."))
 EOF
 expect 2 "실습 자료 본문 미통합 검출"    uv run --quiet "$VERIFY" ch1 --workspace "$WS"
@@ -245,6 +245,294 @@ else
   printf '  \033[1;31m✗\033[0m FAIL 원인이 실습완성이 아님\n'
   uv run --quiet "$VERIFY" ch1 --workspace "$WS"
 fi
+
+echo "[17] 빈칸 검출기 — 종류별 판정과 오탐 방지 (l2m blanks)"
+fresh blanks
+python3 - "$WS" <<'PYEOF'
+import sys, json, pathlib
+ws = pathlib.Path(sys.argv[1])
+def nb(cells):
+    return {"nbformat": 4, "nbformat_minor": 5,
+            "metadata": {"kernelspec": {"language": "python", "name": "python3"}},
+            "cells": [{"cell_type": t, "metadata": {}, "source": s,
+                       **({"outputs": [], "execution_count": None} if t == "code" else {})}
+                      for t, s in cells]}
+blank = [
+    ("markdown", "# 실습"),
+    ("code", ""),                                                   # empty
+    ("code", "# 패키지 설치\n"),                                     # comment-only
+    ("code", "# [Node 1] 이메일 읽기\ndef read_email():\n"),         # def-only
+    ("code", "@tool\ndef multiply(a: int, b: int) -> int:\n    \"\"\"두 수를 곱한다\"\"\"\n"),  # docstring-only
+    ("code", "def route(state):\n    pass\n"),                     # pass-only
+    ("code", "builder.add_conditional_edges(\n\n)\n"),             # empty-call
+    ("code", "# (여기에 코드를 작성하세요)\nresult = None\n"),        # marker
+    ("code", "class State(TypedDict):\n"),                         # def-only (class, 본문 없음)
+]
+done = [
+    ("code", "!pip install langgraph\n"),
+    ("code", "def g(a, b):\n    # 더하기\n    return a + b\n"),
+    ("code", "prompt = \"\"\"아래 자료를 바탕으로 뉴스레터를 작성하세요.\nTODO 목록도 포함.\"\"\"\nprint(prompt)\n"),
+    ("code", "class E(Exception):\n    pass\n"),
+    ("code", "builder.add_conditional_edges(\n    'a',\n    route,\n)\n"),
+    ("code", "class State(TypedDict):\n    messages: list\n"),
+    ("code", "@tool\ndef search(q: str) -> str:\n    \"\"\"검색\n    여러 줄 docstring\n    \"\"\"\n    return api(q)\n"),
+]
+(ws / "blank.ipynb").write_text(json.dumps(nb(blank), ensure_ascii=False))
+(ws / "done.ipynb").write_text(json.dumps(nb(done), ensure_ascii=False))
+PYEOF
+expect 1 "빈칸 노트북 → exit 1"          uv run --quiet "$L2M" -C "$WS" blanks "$WS/blank.ipynb"
+expect 0 "완성 노트북(오탐 후보 포함) → exit 0" uv run --quiet "$L2M" -C "$WS" blanks "$WS/done.ipynb"
+TOTAL=$((TOTAL + 1))
+set +e; out=$(uv run --quiet "$L2M" -C "$WS" blanks "$WS/blank.ipynb" 2>/dev/null); set -e
+if python3 - "$out" <<'PYEOF'
+import sys, json
+r = json.loads(sys.argv[1])[0]
+kinds = [i["kind"] for i in r["items"]]
+want = ["empty", "comment-only", "def-only", "docstring-only", "pass-only", "empty-call", "marker", "def-only"]
+sys.exit(0 if r["units"] == 8 and r["blanks"] == 8 and kinds == want else 1)
+PYEOF
+then
+  printf '  \033[1;32m✓\033[0m 종류별 판정 (empty/comment-only/def-only/docstring-only/pass-only/empty-call/marker)\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 종류별 판정 불일치\n'; echo "$out"
+fi
+
+echo "[18] role=reference 선언 + 빈칸 검출 → fill 승격 (선언보다 실측)"
+fresh promote
+python3 - "$WS" <<'PYEOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "course.yaml"
+p.write_text(p.read_text().replace("role: fill", "role: reference"))
+PYEOF
+TOTAL=$((TOTAL + 1))
+set +e; out=$(uv run --quiet "$L2M" -C "$WS" materials --ch ch1 --role fill 2>/dev/null); set -e
+if grep -q '"declared_role": "reference"' <<<"$out" && grep -q 'ch1.ipynb' <<<"$out"; then
+  printf '  \033[1;32m✓\033[0m materials --role fill 이 승격된 노트북을 돌려줌\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 승격 실패\n'; echo "$out"
+fi
+TOTAL=$((TOTAL + 1))
+if [[ "$(uv run --quiet "$L2M" -C "$WS" materials --ch ch1 --role reference 2>/dev/null | grep -c 'ch1.ipynb')" == "0" ]]; then
+  printf '  \033[1;32m✓\033[0m --role reference 목록에서는 빠짐 (ingest 가 스텁을 변환하지 않음)\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m reference 목록에 빈칸 노트북이 남아 있음\n'
+fi
+expect 0 "완성본이 갖춰져 있으면 PASS"   uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+rm "$WS/build/ch1/practice_filled.ipynb"
+expect 2 "practice_filled 없음 → 실습완성 FAIL (선언이 reference 여도)" uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+python3 - "$WS" <<'PYEOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "course.yaml"
+p.write_text(p.read_text().replace("role: reference\n    map: by_filename",
+                                   "role: reference\n    blanks: ignore\n    map: by_filename"))
+PYEOF
+expect 0 "blanks: ignore 옵트아웃 → reference 로 유지, PASS" uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+
+echo "[19] 채운 뒤에도 빈칸 잔존 → FAIL(2)"
+fresh residual
+python3 - "$WS" <<'PYEOF'
+import sys, json, pathlib
+p = pathlib.Path(sys.argv[1]) / "build" / "ch1" / "practice_filled.ipynb"
+nb = json.loads(p.read_text())
+nb["cells"][1]["source"] = "# <!-- v=1 t=700 --> 강사 구현 (11:40)\ndef run_pipeline(stage):\n"
+p.write_text(json.dumps(nb, ensure_ascii=False))
+PYEOF
+expect 2 "잔여 빈칸 검출"               uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+TOTAL=$((TOTAL + 1))
+set +e; out=$(uv run --quiet "$VERIFY" ch1 --workspace "$WS" 2>&1); set -e
+if grep -q '실습완성.*잔존' <<<"$out"; then
+  printf '  \033[1;32m✓\033[0m 실습완성 검사가 원인 (cell.1 def-only)\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m FAIL 원인이 잔여 빈칸이 아님\n'; echo "$out"
+fi
+
+echo "[20] stage-check — 커맨드 산출물 없으면 배치가 완료로 기록하지 않음"
+fresh stage
+expect 0 "make-notes 산출물 있음"       uv run --quiet "$L2M" -C "$WS" stage-check ch1 make-notes
+expect 0 "fill-materials 산출물 있음"   uv run --quiet "$L2M" -C "$WS" stage-check ch1 fill-materials
+expect 0 "merge 산출물 있음"            uv run --quiet "$L2M" -C "$WS" stage-check ch1 merge
+rm "$WS/build/ch1/notes.md"
+expect 1 "notes.md 없음 → make-notes 미완료" uv run --quiet "$L2M" -C "$WS" stage-check ch1 make-notes
+rm "$WS/build/ch1/practice_filled.ipynb"
+expect 1 "practice_filled 없음 → fill-materials 미완료" uv run --quiet "$L2M" -C "$WS" stage-check ch1 fill-materials
+rm "$WS"/docs/ch1-*.md
+expect 1 "docs 없음 → merge 미완료"     uv run --quiet "$L2M" -C "$WS" stage-check ch1 merge
+
+echo "[21] 검출기 확장 — 주석 슬롯·구문 오류·빈 dict·꼬리 빈 셀·no-video·의심 셀"
+fresh blanks2
+python3 - "$WS" <<'PYEOF'
+import sys, json, pathlib
+ws = pathlib.Path(sys.argv[1])
+def cell(t, s, tags=None):
+    c = {"cell_type": t, "metadata": ({"tags": tags} if tags else {}), "source": s}
+    if t == "code": c.update({"outputs": [], "execution_count": None})
+    return c
+cells = [
+    cell("markdown", "# 실습"),
+    cell("code", "print(decision.category)\n"),                                   # 1 suspect: undefined-name
+    cell("code", "def h(state):\n    prompt = f'x {state}'\n"),                     # 2 suspect: unused-local
+    cell("code", "def f(state):\n    x = state['a']\n    # 2. 실행\n\n    # 3. 반환\n"),  # 3 comment-slot
+    cell("code", "def v(x):\n    while True:\n        if x:\n            return 1\n        else:\n            # 실패 시 재질문\n"),  # 4 syntax-error
+    cell("code", "cmd = Command(\n    update={\n\n    }\n)\n"),                    # 5 empty-call ({})
+    cell("code", ""),                                                             # 6 trailing empty (blank)
+    cell("markdown", "## 다음 절"),
+    cell("code", "", ["no-video"]),                                               # 8 trailing + no-video (exempt)
+    cell("markdown", "## 끝"),
+    cell("code", "def g(state):\n    # 여러 줄 주석\n    # 이어지는 설명\n    return state\n"),  # 완성 (슬롯 아님)
+    cell("code", "# 섹션 주석\n\nx = 1\n"),                                          # 완성 (최상위 빈 줄 1)
+]
+nb = {"nbformat": 4, "nbformat_minor": 5,
+      "metadata": {"kernelspec": {"language": "python", "name": "python3"}}, "cells": cells}
+(ws / "ext.ipynb").write_text(json.dumps(nb, ensure_ascii=False))
+PYEOF
+expect 1 "확장 빈칸 노트북 → exit 1"      uv run --quiet "$L2M" -C "$WS" blanks "$WS/ext.ipynb"
+TOTAL=$((TOTAL + 1))
+set +e; out=$(uv run --quiet "$L2M" -C "$WS" blanks "$WS/ext.ipynb" 2>/dev/null); set -e
+if python3 - "$out" <<'PYEOF'
+import sys, json
+r = json.loads(sys.argv[1])[0]
+kinds = {i["cell"]: i["kind"] for i in r["items"]}
+trailing = [i["cell"] for i in r["items"] if i.get("trailing")]
+sus = {(s["cell"], s["kind"]) for s in r["suspects"]}
+ok = (kinds == {3: "comment-slot", 4: "syntax-error", 5: "empty-call", 6: "empty"}
+      and r["blanks"] == 4 and trailing == [6] and r["no_video"] == [8]
+      and sus == {(1, "undefined-name"), (2, "unused-local")}
+      and r["items"][0].get("slots") == ["# 2. 실행", "# 3. 반환"])
+if not ok: print(json.dumps(r, ensure_ascii=False, indent=1))
+sys.exit(0 if ok else 1)
+PYEOF
+then
+  printf '  \033[1;32m✓\033[0m comment-slot/syntax-error/empty-call({})/trailing/no-video/suspects 판정\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 확장 판정 불일치\n'
+fi
+
+echo "[22] fill-audit — 근거 표식·전사에 없는 문구"
+fresh audit
+expect 0 "기준 fixture ([음성] 표식, 문구 전사 일치) → exit 0" uv run --quiet "$L2M" -C "$WS" fill-audit ch1
+python3 - "$WS" <<'PYEOF'
+import sys, json, pathlib
+p = pathlib.Path(sys.argv[1]) / "build" / "ch1" / "practice_filled.ipynb"
+nb = json.loads(p.read_text())
+nb["cells"][1]["source"] = ("# <!-- v=1 t=700 --> 강사 구현 (11:40) [음성]\n"
+                            "from l2m_fixture import run_pipeline\n"
+                            "run_pipeline(stage='align', label='초기화 단계 라벨 문자열')")
+p.write_text(json.dumps(nb, ensure_ascii=False))
+PYEOF
+expect 1 "전사에 없는 문구 + 표식 없음 → exit 1"  uv run --quiet "$L2M" -C "$WS" fill-audit ch1
+TOTAL=$((TOTAL + 1))
+set +e; out=$(uv run --quiet "$L2M" -C "$WS" fill-audit ch1 2>/dev/null); set -e
+if python3 -c "import sys,json; s=json.loads(sys.argv[1])[0]['summary']; sys.exit(0 if s['unmarked_literals']==1 and s['unsupported_literals']==1 and not s['unlabeled_cells'] else 1)" "$out"; then
+  printf '  \033[1;32m✓\033[0m unmarked_literals=1 로 보고\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 감사 요약 불일치\n'; echo "$out"
+fi
+python3 - "$WS" <<'PYEOF'
+import sys, json, pathlib
+p = pathlib.Path(sys.argv[1]) / "build" / "ch1" / "practice_filled.ipynb"
+nb = json.loads(p.read_text())
+nb["cells"][1]["source"] = ("# <!-- v=1 t=700 --> 강사 구현 (11:40) [음성]\n"
+                            "from l2m_fixture import run_pipeline\n"
+                            "# ⚠ 문구 추정 — label 값은 음성에 없음\n"
+                            "run_pipeline(stage='align', label='초기화 단계 라벨 문자열')")
+p.write_text(json.dumps(nb, ensure_ascii=False))
+PYEOF
+expect 0 "⚠ 문구 추정 표식을 달면 → exit 0"     uv run --quiet "$L2M" -C "$WS" fill-audit ch1
+python3 - "$WS" <<'PYEOF'
+import sys, json, pathlib
+p = pathlib.Path(sys.argv[1]) / "build" / "ch1" / "practice_filled.ipynb"
+nb = json.loads(p.read_text())
+nb["cells"][1]["source"] = "# 강사 구현\nfrom l2m_fixture import run_pipeline\nrun_pipeline(stage='align')"
+p.write_text(json.dumps(nb, ensure_ascii=False))
+PYEOF
+expect 1 "근거 표식 없는 셀(미표기) → exit 1"    uv run --quiet "$L2M" -C "$WS" fill-audit ch1
+expect 1 "verify 도 같은 감사로 REVIEW(1)"      uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+
+echo "[23] 맥락 작성 셀이 docs 에 가시 경고 없이 실림 → REVIEW(1)"
+fresh hidden
+python3 - "$WS" <<'PYEOF'
+import sys, json, pathlib
+p = pathlib.Path(sys.argv[1]) / "build" / "ch1" / "practice_filled.ipynb"
+nb = json.loads(p.read_text())
+nb["cells"][1]["source"] = ("# NOTE: 영상 미등장 — 맥락 기반 작성\n"
+                            "from l2m_fixture import run_pipeline\nrun_pipeline(stage='align')")
+p.write_text(json.dumps(nb, ensure_ascii=False))
+PYEOF
+expect 1 "HTML 주석만 있는 맥락 셀 검출"       uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+TOTAL=$((TOTAL + 1))
+set +e; out=$(uv run --quiet "$VERIFY" ch1 --workspace "$WS" 2>&1); set -e
+if grep -q '가시 경고' <<<"$out"; then
+  printf '  \033[1;32m✓\033[0m REVIEW 원인이 가시 경고 누락\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 원인이 가시 경고가 아님\n'; echo "$out"
+fi
+python3 - "$WS" <<'PYEOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "docs" / "ch1-02-deep-dive.md"
+p.write_text(p.read_text().replace(
+    "<!-- src: notebooks/ch1.ipynb cell.1 -->",
+    "<!-- src: notebooks/ch1.ipynb cell.1 -->\n> ⚠️ 이 셀은 영상에 등장하지 않아 강의 맥락으로 작성했다."))
+PYEOF
+expect 0 "독자용 > ⚠️ 블록을 두면 PASS"        uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+
+echo "[24] OCR 텍스트 중복 제거 → manifest 제외 / Colab 화면 kind=code"
+fresh dedup
+TOTAL=$((TOTAL + 1))
+if python3 - "$WS" "$L2M" <<'PYEOF'
+import sys, json, pathlib, importlib.util
+ws = pathlib.Path(sys.argv[1])
+ch = ws / "build" / "ch1"
+(ch / "frames_ocr").mkdir(exist_ok=True)
+code = "def agent_node(state):\n    ctx = state.get('context', {})\n    return {'messages': [x]}\n" * 3
+colab = "\n".join(["파일", "수정 보기", "삽입", "런타임", "도구 도움말", "목차", "실행", "RAM", "디스크",
+                   "Node 정의", "그래프 생성"]) + "\n" + code
+frames = [{"file": "frames/0001.jpg", "t": 100}, {"file": "frames/0002.jpg", "t": 130},
+          {"file": "frames/0003.jpg", "t": 160}]
+(ch / "frames_ocr" / "0001.txt").write_text(colab)
+(ch / "frames_ocr" / "0002.txt").write_text(colab + "\n")            # 같은 화면 (중복)
+(ch / "frames_ocr" / "0003.txt").write_text(colab + "\napp = workflow.compile(checkpointer=memory)\nresult = app.invoke(x)\nprint(result)\nfor m in result['messages']:\n    print(m.content)\n")  # 타이핑 진행
+spec = importlib.util.spec_from_file_location("l2m", sys.argv[2])
+l2m = importlib.util.module_from_spec(spec); spec.loader.exec_module(l2m)
+texts = {f["file"]: (ch / "frames_ocr" / (pathlib.Path(f["file"]).stem + ".txt")).read_text() for f in frames}
+marked = l2m.ocr_dedup(frames, texts, 0.97)
+assert [f.get("dup_of") for f in marked] == [None, "frames/0001.jpg", None], marked
+assert l2m.classify_frame_kind(colab, None) == "code"
+(ch / "frames.json").write_text(json.dumps(marked))
+(ch / "align.json").write_text(json.dumps({"frames": {}, "slide_timeline": [], "unaligned": {"frames": [], "pdf_pages": []}}))
+PYEOF
+then
+  printf '  \033[1;32m✓\033[0m ocr_dedup 가 두 번째 프레임을 dup_of 로 표시, Colab 화면은 code\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m ocr_dedup/classify_frame_kind\n'
+fi
+expect 0 "build_manifest 재생성"        uv run --quiet "$ROOT/scripts/build_manifest.py" ch1 --workspace "$WS"
+TOTAL=$((TOTAL + 1))
+if python3 - "$WS" <<'PYEOF'
+import sys, json, pathlib
+m = json.loads((pathlib.Path(sys.argv[1]) / "build" / "ch1" / "manifest.json").read_text())
+files = [f["file"] for f in m["frames"]]
+sys.exit(0 if files == ["frames/0001.jpg", "frames/0003.jpg"] and all(f["kind"] == "code" for f in m["frames"]) else 1)
+PYEOF
+then
+  printf '  \033[1;32m✓\033[0m manifest 에서 dup_of 프레임 제외 (2/3), kind=code\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m manifest 프레임 목록 불일치\n'
+  python3 -c "import json;print(json.load(open('$WS/build/ch1/manifest.json'))['frames'])"
+fi
+
+echo "[25] limit-wait — 429 리셋 문구 파싱"
+TOTAL=$((TOTAL + 1))
+set +e; secs=$(uv run --quiet "$L2M" limit-wait --text "You've hit your session limit · resets 2pm (Asia/Seoul)" 2>/dev/null); rc=$?; set -e
+if [[ $rc -eq 0 && "$secs" =~ ^[0-9]+$ && $secs -gt 0 && $secs -le 86520 ]]; then
+  printf '  \033[1;32m✓\033[0m "resets 2pm (Asia/Seoul)" → %s초\n' "$secs"; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m limit-wait 파싱 실패 (rc=%s, out=%s)\n' "$rc" "$secs"
+fi
+expect 1 "리셋 문구 없음 → exit 1"      uv run --quiet "$L2M" limit-wait --text "Connection closed"
+printf '%s\n' '{"is_error":true,"api_error_status":429,"result":"You'"'"'ve hit your session limit · resets 11:30pm (Asia/Seoul)"}' > "$TMP/r429.json"
+expect 0 "--result-json 429 → 대기 초"   uv run --quiet "$L2M" limit-wait --result-json "$TMP/r429.json"
+printf '%s\n' '{"is_error":false,"result":"done"}' > "$TMP/rok.json"
+expect 1 "--result-json 비-429 → exit 1" uv run --quiet "$L2M" limit-wait --result-json "$TMP/rok.json"
 
 echo
 echo "결과: $PASS/$TOTAL 통과"

@@ -42,7 +42,16 @@ manifest 가 없으면 중단하고 전처리(`preprocess.sh`)를 안내하라.
    - 실습 코드: `ingested/notebook-*.md` · `code-*.md` 가 정본이다. 빈칸 실습
      자료는 `/fill-materials` 가 **이 커맨드보다 먼저** 영상 근거로 채워
      `ingested/` 에 내보낸다 — 그 챕터에서 OCR 로 코드를 복원하고 있다면
-     fill-materials 산출물을 놓친 것이니 중단하고 확인하라.
+     fill-materials 산출물을 놓친 것이니 중단하고 확인하라. 확인 명령:
+     `l2m.py materials --ch $ARGUMENTS --role fill` 이 비어 있지 않은데
+     `practice_filled.*` 가 없으면 그 상태다. 중단할 때는 사용자에게 질문하지
+     말고(배치는 headless 다) 원인과 다음 명령을 보고만 하고 끝내라 —
+     notes.md 를 만들지 않으면 배치가 완료로 기록하지 않는다.
+   - `ingested/notebook-*.md` 의 코드 블록에는 fill-materials 의 근거 표식이
+     남아 있다(`[화면]`/`[음성]`/`[자료]`/`NOTE: 영상 미등장`/`⚠ 문구 추정`/
+     `⚠ 영상과 다름`). 노트의 코드 블록에는 기계 앵커 줄을 싣지 말되, 맥락
+     작성·영상과 다름 셀은 서술에서 **그 사실을 명시**한다 ("이 셀은 영상에
+     없고 …"). 근거 없는 코드를 강사 실연처럼 서술하지 말 것.
    - 강사가 말로만 보충한 내용은 **"🎙 구술 보충"** 으로 구분 표기하라.
 3. **content_type 분기** — 해당 참조 문서를 먼저 읽고 따르라:
    - `code` → `${CLAUDE_PLUGIN_ROOT}/skills/lecture2md/references/code.md`

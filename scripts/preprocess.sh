@@ -156,15 +156,18 @@ stage_capture() {
   [[ -z "$video" ]] && { warn "영상 파일 없음 — fetch 먼저"; exit 1; }
   tool="$(L2M get capture.tool)"
   min_gap="$(L2M get capture.min_gap_sec)"
+  # 주기 샘플링 (code/mixed 기본 30초): 타이핑 화면은 장면 전환이 없어 scenedetect
+  # 만으로는 코드 근거가 수십 분씩 빈다. 중복은 ocr 단계의 텍스트 유사도로 거른다.
+  sample_every="$(L2M get capture.sample_every_sec)"
 
   if [[ "$tool" == "crv" ]] && command -v crv >/dev/null 2>&1; then
     if ! bash "$SCRIPT_DIR/capture_crv.sh" "$video" "$BUILD"; then
       warn "crv 실패 → alt 폴백(scenedetect+phash) 사용"
-      RUN "$SCRIPT_DIR/alt/capture_scenedetect.py" "$video" "$BUILD" --min-gap "$min_gap"
+      RUN "$SCRIPT_DIR/alt/capture_scenedetect.py" "$video" "$BUILD" --min-gap "$min_gap" --sample-every "$sample_every"
     fi
   else
     [[ "$tool" == "crv" ]] && warn "crv 미설치 → alt 폴백(scenedetect+phash) 사용"
-    RUN "$SCRIPT_DIR/alt/capture_scenedetect.py" "$video" "$BUILD" --min-gap "$min_gap"
+    RUN "$SCRIPT_DIR/alt/capture_scenedetect.py" "$video" "$BUILD" --min-gap "$min_gap" --sample-every "$sample_every"
   fi
   RUN "$SCRIPT_DIR/distribute_frames.py"
 }

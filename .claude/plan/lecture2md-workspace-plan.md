@@ -227,6 +227,13 @@ verify: {notes_ratio: [0.5, 0.7], coverage_bucket_min: 5}
 | fill | /fill-materials 로 영상 근거 빈칸 채우기 → ingested/ 정규화 → /merge 가 본문에 통합 | 빈칸 있는 ipynb, 스켈레톤 코드 |
 | asset | 변환 없이 docs/assets/ 사본 + 링크만 | 데이터셋, 대용량 첨부 |
 
+**유효 role (선언보다 실측)**: notebook/code 자료는 `l2m.py materials` 가
+빈칸 셀을 기계 검출(`blanks`)해 `reference` 선언이라도 빈칸이 있으면 `fill`
+로 돌려준다. `--role` 필터·verify `실습완성`·배치 `stage-check` 모두 이 유효
+role 을 쓴다. 의도된 빈 셀은 항목별 `blanks: ignore`. 검출 종류: empty ·
+comment-only · marker(TODO/빈칸/___) · def-only(본문 없는 def/class) ·
+docstring-only · pass-only · empty-call(`foo(\n\n)`).
+
 ---
 
 ## 6. 강좌 워크스페이스 디렉토리
@@ -369,10 +376,21 @@ build/chN/manifest.json 을 읽어 transcript + frames + slide_timeline 을
 
 ### 8.4 `/lecture2md:fill-materials chN`
 
-role: fill 자료(빈칸 ipynb, 스켈레톤 코드)를 영상 근거로 채운다.
-원본은 sources/ 에서 읽고 결과는 build/chN/ 에 쓴다 (원본 불변 규율).
+fill 자료(빈칸 ipynb, 스켈레톤 코드 — 선언 또는 빈칸 검출)를 영상 근거로
+채운다. 원본은 sources/ 에서 읽고 결과는 build/chN/ 에 쓴다 (원본 불변 규율).
 ipynb 는 nbformat 으로 셀 단위 수정해 구조 파손을 방지하고, 실행 불가
-셀은 `# skip-execute` 태그로 표시한다. role: fill 자료가 없으면 자동 스킵.
+셀은 `# skip-execute` 태그로 표시한다. fill 자료가 없으면 자동 스킵.
+채운 뒤 `l2m.py blanks practice_filled*` 로 잔여 빈칸 0 을, `l2m.py fill-audit chN`
+으로 근거 감사 통과를 확인한다.
+
+채울 범위는 `l2m.py blanks` 가 준다: 확정 빈칸 `items[]`(빈 셀·주석만·def
+스텁·구문 오류·주석 슬롯·빈 호출)과 의심 셀 `suspects[]`(미정의 이름·미사용
+지역변수). 근거는 `l2m.py fill-context chN` 이 셀별 전사 창 + OCR 프레임으로
+잘라 준다. 채운 셀에는 **근거 등급 표식**(`[화면]`/`[음성]`/`[자료]`/`NOTE: 영상
+미등장`)을, 전사·OCR·자료에 없는 문구에는 `⚠ 문구 추정` 을, 의도적 변경에는
+`⚠ 영상과 다름:` 을 남긴다 — fill-audit 과 verify 가 기계 판독하고 merge 가
+독자용 `> ⚠️` 로 바꾼다. markdown 헤더 직전의 꼬리 빈 셀은 근거가 없으면
+채우지 않고 `no-video` 태그로 비워 둔다 (근거 없는 생성 금지 우선).
 
 **make-notes 보다 먼저 실행된다** — 노트가 코드 블록을 쓸 때 완성된 자료가
 이미 있어야 하기 때문. 채운 결과는 build/chN/ 에만 두지 않고 ingest 와 같은
@@ -421,7 +439,7 @@ course.yaml output 정책에 따라 {{paths.docs}} 에 분할 저장하라.
 | provenance | 통합 블록의 출처 주석 존재 |
 | 분량 | notes_ratio 범위, 타임라인 커버리지 버킷 ≥ coverage_bucket_min |
 | 시크릿 | docs/·build/ 산출물에 토큰·키 패턴 유출 스캔 |
-| 실습완성 | role=fill 자료의 완성본이 docs 본문에 통합됐는지 (링크만 = 미통합) |
+| 실습완성 | fill 자료(선언 또는 빈칸 검출)의 완성본 존재 · 잔여 빈칸 0 · 구문 오류 0 · docs 본문 통합 (링크만 = 미통합); REVIEW: 근거 표식 없는 셀·표식 없는 추정 문구·`[화면]` 주장 대조(fill-audit)·미정의 이름·맥락 셀의 가시 경고·실행 출력 반영 |
 | 하드랩 | 문단 중간 줄바꿈 (한 문단 = 한 줄 계약, §10.5) |
 
 exit code: PASS(0) / REVIEW(1) / FAIL(2).
@@ -441,8 +459,10 @@ exit code: PASS(0) / REVIEW(1) / FAIL(2).
 for ch in ch2 .. chN:
   for cmd in ingest fill-materials make-notes merge verify:
     state.json 에서 완료 단계 스킵
-    claude -p "/lecture2md:$cmd $ch" --permission-mode acceptEdits \
-      2>&1 | tee build/logs/$cmd-$ch.log
+    claude -p "/lecture2md:$cmd $ch" --permission-mode auto --output-format json \
+      > build/logs/$cmd-$ch.json
+    결과 json is_error → 실패 (프로세스 exit 0 이어도)
+    l2m.py stage-check $ch $cmd 로 산출물 확인 → 없으면 중단, 완료로 기록하지 않음
     verify FAIL(2) → 배치 중단 / REVIEW(1) → 기록 후 계속
 ```
 

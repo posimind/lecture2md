@@ -43,6 +43,8 @@ def build_one(course: dict, ch_meta: dict, video_id: str) -> dict:
     aligned_frames = align.get("frames", {})
     if frames_json.exists():
         for f in json.loads(frames_json.read_text(encoding="utf-8")):
+            if f.get("dup_of"):
+                continue  # OCR 텍스트가 직전 프레임과 같음 (ocr_frames 가 표시) — 계약에서 제외
             ocr_rel = f"frames_ocr/{Path(f['file']).stem}.txt"
             ocr_path = ch_dir / ocr_rel
             a = aligned_frames.get(f["file"]) or {}
