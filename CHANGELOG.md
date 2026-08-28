@@ -5,6 +5,17 @@ course.yaml `schema_version` 을 올릴 때는 반드시 여기에 마이그레�
 
 ## Unreleased
 
+- **완성본 되돌려 쓰기** (`fill.write_back: in_place`): 채운 노트북이 build/·
+  docs/assets 에만 남고 sources/ 의 원본은 빈칸 그대로라 "샘플 코드도 완성해
+  달라" 는 요구를 충족하지 못했다. `l2m.py write-back chN` 이 완성본을 원본
+  자리에 쓰고 원본을 `fill.backup`(기본 `build/sources_original/`)에 보존한 뒤
+  해시 스냅샷을 갱신한다 — sources/ 를 쓰는 유일한 경로. 잔여 빈칸이 있으면
+  쓰지 않고, `--restore` 로 복원한다. run_batch 가 fill-materials 산출물 검사
+  뒤 자동 호출(`none` 이면 no-op). 유효 role 은 대칭이 됐다 — `role: fill`
+  선언이라도 빈칸 0 이면 reference(notice + validate `demoted_to_reference`),
+  그래서 되돌려 쓴 노트북은 다음 실행에서 ingest 가 완성본으로 다룬다.
+  회귀 테스트: write-back → verify PASS → fill 목록에서 빠짐 → restore 왕복.
+
 - **채운 실습의 "영상 근거" 가 실제 근거인지 기계로 감사**: 5챕터 실측 평가에서
   fill-materials 는 빈칸을 구조적으로는 잘 채웠지만(구문 오류 0·잔여 빈칸 0)
   근거 라벨이 과장돼 있었다 — "영상 근거 19/19" 로 보고된 챕터의 새 문자열

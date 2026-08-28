@@ -65,6 +65,14 @@ materials: []
 #     role: asset
 env_manifest: sources/env/requirements.txt
 
+# ── 빈칸 채우기 결과 처리 ───────────────────────────────────────────
+fill:
+  write_back: none             # none: sources 불변 (완성본은 build/·docs/assets 에만)
+                               # in_place: 완성본을 sources/ 원본 자리에 되돌려 씀 —
+                               #   원본은 backup 에 보존, 해시 스냅샷 갱신,
+                               #   복원은 l2m.py write-back chN --restore
+  backup: build/sources_original/
+
 # ── 출력 분할 정책 ─────────────────────────────────────────────────
 output:
   split: chapter               # chapter: 챕터당 1파일(기본) | section: H2 단위 분할

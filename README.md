@@ -116,14 +116,18 @@ sources/
 **빈칸 여부는 기계가 판정한다.** notebook/code 자료는 `l2m.py materials` 가
 빈칸 셀(빈 셀·주석만·본문 없는 `def`·`pass` 뿐인 함수·`foo(\n\n)`·구문 오류·
 단계 주석 아래가 비어 있는 주석 슬롯·TODO 표식)을
-세어, `role: reference` 로 선언했어도 빈칸이 있으면 `fill` 로 처리한다
+세어, `role: reference` 로 선언했어도 빈칸이 있으면 `fill` 로, `fill` 로
+선언했어도 빈칸이 0 이면 `reference` 로 처리한다
 (`declared_role` 에 선언값 보존, 매 커맨드 진입 시 `[l2m] notice`). 강사가
 영상에서 채워 넣는 노트북은 TODO 표식 없이 시그니처·주석만 남아 있어 눈으로는
 완성본처럼 보이기 때문이다. 의도된 빈 셀은 해당 항목에 `blanks: ignore`.
 판정 확인: `uv run scripts/lib/l2m.py blanks sources/notebooks/*.ipynb`.
 
 이 시점 이후 **sources/ 는 읽기 전용**이다. 전처리가 전체 해시 스냅샷을 떠서
-verify 가 매번 불변을 검증한다.
+verify 가 매번 불변을 검증한다. 채운 완성본으로 원본 노트북 자체를 완성시키고
+싶으면 course.yaml `fill.write_back: in_place` — fill-materials 뒤에
+`l2m.py write-back chN` 이 원본을 `build/sources_original/` 에 보존하고
+완성본을 그 자리에 쓴 뒤 스냅샷을 갱신한다 (`--restore` 로 복원).
 
 ### ③ 전처리 — `preprocess.sh` (터미널에서, 세션 밖)
 
@@ -276,6 +280,7 @@ bash /path/to/lecture2md/scripts/run_batch.sh ch2 ch7        # [--yes: 프롬프
 | crv 캡처 도구 | 스텁 상태 — `L2M_CRV_CMD` 템플릿 주입 전까지 alt 폴백(scenedetect+phash) 자동 사용 |
 | 코드 화면 프레임이 수십 분씩 없음 | 타이핑 화면은 장면 전환이 없다 — `capture.sample_every_sec`(code/mixed 기본 30초) 주기 샘플링 + OCR 텍스트 중복 제거(`ocr_dedup_ratio`)로 `preprocess.sh --stage capture --force` 재캡처 |
 | 배치가 세션 한도(429)로 멈춤 | run_batch 가 결과 json 의 "resets …" 를 읽어 리셋까지 대기 후 재시도한다(최대 3회). 기다리지 않으려면 `L2M_BATCH_NO_WAIT=1` |
+| 되돌려 쓴(write-back) 노트북을 처음부터 다시 채우고 싶음 | `l2m.py write-back chN --restore` 로 원본 복원 후 fill-materials 재실행 — 복원 없이는 빈칸이 없어 reference 로 처리된다 |
 | 채운 실습이 지어낸 것 같음 | `uv run scripts/lib/l2m.py fill-audit chN` — 셀별 근거 등급·전사/OCR 에 없는 문구·`[화면]` 주장 대조 결과를 보여 준다 |
 
 ## 7. 저장소 구조 (플러그인)
@@ -288,7 +293,7 @@ skills/lecture2md/           공통 규칙·계약 + content_type/kind 별 참�
 scripts/                     전처리·정렬·검증·배치 (uv 인라인 스크립트)
   lib/l2m.py                 course.yaml·state.json 유일 접근 계층 (CLI) — blanks(빈칸·의심 셀 검출),
                              fill-context(빈칸별 전사·OCR 슬라이스), fill-audit(채운 코드 근거 감사),
-                             limit-wait(429 리셋 대기 계산)
+                             limit-wait(429 리셋 대기 계산), write-back(완성본을 원본 자리에)
   preprocess.sh              전처리 8단계 드라이버 (멱등)
   transcript_qa.py           전사 품질 게이트
   verify_checks.py           결정론 검사 — exit PASS(0)/REVIEW(1)/FAIL(2)

@@ -14,6 +14,9 @@ description: >-
 ## 경로 규율 (절대 원칙)
 
 - **sources/ 는 손대지 않고, build/ 는 지워도 되고, docs/ 만 밖으로 나간다.**
+  유일한 예외는 `fill.write_back: in_place` 의 `l2m.py write-back` — 채운
+  완성본을 원본 자리에 쓰되 원본을 `fill.backup` 에 보존하고 해시 스냅샷을
+  갱신한다. 커맨드가 sources/ 를 직접 쓰는 일은 여전히 없다.
 - 경로 하드코딩 금지 — `uv run ${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py paths`
   가 돌려주는 course.yaml `paths:` 만 사용한다.
 - 모든 커맨드는 진입 시 `l2m.py validate` 로 schema_version 을 검증한다.
@@ -82,7 +85,8 @@ NFC 정규화 강제.
 - **빈칸 판정은 기계가 한다**: 자료가 완성본인지 빈칸 실습인지는 course.yaml
   의 `role` 선언이 아니라 `l2m.py materials` 의 빈칸 검출(`blanks`)이 정한다.
   `role: reference` 라도 빈칸이 검출되면 유효 role 은 `fill` 이고, 그 자료는
-  ingest 가 아니라 fill-materials 가 처리한다. 주석·보고서에 "완성본"이라
+  ingest 가 아니라 fill-materials 가 처리한다. 반대로 `role: fill` 선언이라도
+  빈칸이 0 이면 `reference` 다 (완성본·write-back 된 노트북). 주석·보고서에 "완성본"이라
   적혀 있다는 이유로 검출 결과를 무시하지 말 것.
 - **채운 코드는 근거 등급을 달고 나간다**: fill-materials 가 채운 셀은
   `[화면]`(OCR 프레임 확인) / `[음성]`(내레이션만) / `[자료]`(정답 셀·슬라이드) /

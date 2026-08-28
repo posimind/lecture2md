@@ -534,6 +534,42 @@ expect 0 "--result-json 429 → 대기 초"   uv run --quiet "$L2M" limit-wait -
 printf '%s\n' '{"is_error":false,"result":"done"}' > "$TMP/rok.json"
 expect 1 "--result-json 비-429 → exit 1" uv run --quiet "$L2M" limit-wait --result-json "$TMP/rok.json"
 
+echo "[26] write-back — 완성본을 원본 자리에, 백업·스냅샷·복원"
+fresh writeback
+expect 0 "write_back: none 이면 no-op (exit 0)" uv run --quiet "$L2M" -C "$WS" write-back ch1
+TOTAL=$((TOTAL + 1))
+if cmp -s "$WS/sources/notebooks/ch1.ipynb" "$WS/build/ch1/practice_filled.ipynb"; then
+  printf '  \033[1;31m✗\033[0m none 인데 원본이 바뀜\n'
+else
+  printf '  \033[1;32m✓\033[0m none 이면 원본 불변\n'; PASS=$((PASS + 1))
+fi
+printf 'fill:\n  write_back: in_place\n' >> "$WS/course.yaml"
+expect 0 "in_place write-back 실행"        uv run --quiet "$L2M" -C "$WS" write-back ch1
+TOTAL=$((TOTAL + 1))
+if cmp -s "$WS/sources/notebooks/ch1.ipynb" "$WS/build/ch1/practice_filled.ipynb" \
+   && [[ -f "$WS/build/sources_original/notebooks/ch1.ipynb" ]] \
+   && grep -q 'TODO' "$WS/build/sources_original/notebooks/ch1.ipynb"; then
+  printf '  \033[1;32m✓\033[0m 원본 = 완성본, 백업에 빈칸 원본 보존\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m write-back 결과 불일치\n'
+fi
+expect 0 "스냅샷 갱신 → verify 원본불변 PASS"   uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+TOTAL=$((TOTAL + 1))
+if [[ "$(uv run --quiet "$L2M" -C "$WS" materials --ch ch1 --role fill 2>/dev/null | grep -c 'ch1.ipynb')" == "0" ]]; then
+  printf '  \033[1;32m✓\033[0m 되돌려 쓴 뒤에는 fill 목록에서 빠짐 (reference 로 처리)\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 여전히 fill 로 잡힘\n'
+fi
+expect 0 "--restore 로 원본 복원"          uv run --quiet "$L2M" -C "$WS" write-back ch1 --restore
+TOTAL=$((TOTAL + 1))
+if grep -q 'TODO' "$WS/sources/notebooks/ch1.ipynb" \
+   && [[ "$(uv run --quiet "$L2M" -C "$WS" materials --ch ch1 --role fill 2>/dev/null | grep -c 'ch1.ipynb')" == "1" ]]; then
+  printf '  \033[1;32m✓\033[0m 복원 후 빈칸 원본으로 돌아오고 다시 fill 로 잡힘\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 복원 실패\n'
+fi
+expect 0 "복원 후에도 스냅샷 일치 → verify PASS" uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+
 echo
 echo "결과: $PASS/$TOTAL 통과"
 [[ "$PASS" == "$TOTAL" ]] || exit 1

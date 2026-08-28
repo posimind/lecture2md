@@ -12,8 +12,8 @@ fill 자료(빈칸 ipynb, 스켈레톤 코드)를 영상 근거로 채우고, �
 notebook/code 자료의 빈칸 셀(빈 셀·주석만 있는 셀·본문 없는 `def`·`pass`
 만 있는 함수·`foo(\n\n)` 빈 호출·구문 오류 셀·**주석 슬롯**(단계 주석 아래가
 코드 없이 비어 있는 자리)·TODO 표식)을 세어, `role: reference` 로 선언됐어도
-빈칸이 있으면 `role: fill` 로 돌려준다(`declared_role` 에 선언값, `blanks`·
-`blank_cells` 에 검출 결과). course.yaml 주석에 "완성본"이라 적혀 있어도 그
+빈칸이 있으면 `role: fill` 로, `fill` 로 선언됐어도 빈칸이 0 이면 `reference` 로
+돌려준다(`declared_role` 에 선언값, `blanks`·`blank_cells` 에 검출 결과). course.yaml 주석에 "완성본"이라 적혀 있어도 그
 말을 믿지 말 것 — 사람이 잘못 선언해 빈칸 노트북이 통째로 스킵된 사고가 이
 규칙의 출처다.
 
@@ -154,6 +154,20 @@ uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" fill-audit $ARGUMENTS
 
 이 산출물이 있어야 make-notes 가 OCR 이 아니라 **정본 코드**로 코드 블록을 쓰고,
 merge 가 본문에 통합하며, verify 의 `실습완성` 검사를 통과한다.
+
+## 원본 되돌려 쓰기 (course.yaml `fill.write_back: in_place` 일 때)
+
+```bash
+uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" write-back $ARGUMENTS
+```
+
+완성본(`practice_filled.*`)을 **sources/ 원본 자리에 복사**하고, 원본은
+`fill.backup`(기본 `build/sources_original/`)에 최초 1회 보존하며, 해시
+스냅샷을 갱신해 verify `원본불변` 이 통과하게 한다. sources/ 를 쓰는 유일한
+경로이며, 잔여 빈칸이 있으면 쓰지 않는다. `write_back: none`(기본) 이면 no-op.
+배치(run_batch)는 fill-materials 산출물 검사 뒤 자동으로 호출한다.
+되돌려 쓴 자료는 다음 실행에서 빈칸이 없으므로 reference 로 처리된다 —
+처음부터 다시 채우려면 `write-back $ARGUMENTS --restore` 로 원본을 먼저 복원하라.
 
 ## 완료 보고
 

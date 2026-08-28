@@ -19,6 +19,7 @@
   l2m.py fill-audit <chN>                # 채운 실습의 근거 감사 (표식·리터럴 대조·실행 가능성)
   l2m.py fill-context <chN> [--cells ..] # 빈칸 셀별 전사 창 + OCR 프레임 슬라이스
   l2m.py limit-wait --result-json <p>    # 429 리셋 문구 → 대기 초 (run_batch 용)
+  l2m.py write-back <chN> [--restore]    # 완성본을 sources/ 원본 자리에 되돌려 씀 / 복원
   l2m.py stage-check <chN> <command>     # 커맨드 산출물 존재 검사 (배치 완료 판정)
   l2m.py chapters                        # 확정된 챕터 경계 JSON
   l2m.py model <command>                 # 커맨드별 모델 라우팅 해석
@@ -175,6 +176,16 @@ def load_course(ws: Path) -> dict:
         m.setdefault("blanks", "detect")
         if m["blanks"] not in ("detect", "ignore"):
             raise CourseError(f"materials[{i}].blanks={m['blanks']!r} (detect|ignore)")
+
+    # fill: 채운 완성본을 sources/ 원본 자리에 되돌려 쓸지.
+    #   write_back: none(기본 — sources 불변) | in_place(원본을 backup 에 보존하고 완성본으로 교체,
+    #               해시 스냅샷 갱신). 되돌리기: l2m.py write-back chN --restore
+    fl = data.setdefault("fill", {})
+    fl.setdefault("write_back", "none")
+    if fl["write_back"] not in ("none", "in_place"):
+        raise CourseError(f"fill.write_back={fl['write_back']!r} (none|in_place)")
+    bk = Path(str(fl.get("backup", "build/sources_original/")))
+    fl["backup"] = str(bk if bk.is_absolute() else (ws / bk).resolve())
 
     data.setdefault("models", {})
     data.setdefault("chapters", "auto")
@@ -660,8 +671,10 @@ def resolve_materials(ws: Path, course: dict, ch: str | None, role: str | None) 
                     suspect_cells = sorted({s["cell"] for s in rep["suspects"]})
                 except (OSError, ValueError, UnicodeDecodeError):
                     blanks = None  # 읽기/파싱 불가 → 선언 role 유지
-                if declared == "reference" and blanks:
-                    effective = "fill"
+                if blanks is not None:
+                    # 대칭 규칙: 빈칸이 있으면 fill, 없으면 reference — 선언은 힌트.
+                    # (write-back 으로 완성된 노트북은 다음 실행에서 reference 가 된다)
+                    effective = "fill" if blanks else "reference"
             if role and effective != role:
                 continue
             entry = {
@@ -685,12 +698,21 @@ def promoted_materials(entries: list[dict]) -> list[dict]:
     return [e for e in entries if e["role"] == "fill" and e["declared_role"] == "reference"]
 
 
+def demoted_materials(entries: list[dict]) -> list[dict]:
+    """선언은 fill 인데 빈칸이 없어 reference 가 된 자료 (완성본·write-back 된 노트북)."""
+    return [e for e in entries if e["role"] == "reference" and e["declared_role"] == "fill"]
+
+
 def notice_promotions(entries: list[dict]):
     for e in promoted_materials(entries):
         print(f"[l2m] notice: {e['file']}: role: reference 로 선언됐지만 빈칸 셀 "
               f"{e['blanks']}개 검출 (cells {e['blank_cells'][:8]}"
               f"{'…' if len(e['blank_cells']) > 8 else ''}) → fill 로 처리. "
               f"의도된 빈 셀이면 course.yaml 해당 materials 항목에 `blanks: ignore`",
+              file=sys.stderr)
+    for e in demoted_materials(entries):
+        print(f"[l2m] notice: {e['file']}: role: fill 로 선언됐지만 빈칸 셀 0 → reference 로 "
+              f"처리 (완성본 또는 write-back 됨). 다시 채우려면 write-back --restore",
               file=sys.stderr)
 
 
@@ -1112,6 +1134,68 @@ def render_fill_context(ctx: list[dict], video_id: str = "") -> str:
     return "\n".join(out)
 
 
+# ── 완성본 되돌려 쓰기 (fill.write_back: in_place) ───────────────────────
+
+def write_back(ws: Path, course: dict, ch: str, restore: bool = False, force: bool = False) -> dict:
+    """chN 의 fill 자료 원본을 채운 완성본으로 교체(또는 백업에서 복원)한다.
+
+    - 원본은 최초 1회 `fill.backup/<sources 상대경로>` 에 보존한다 (이미 있으면 덮지 않음).
+    - `build/sources.hashes.json` 의 해당 항목을 갱신해 verify `원본불변` 이 통과하게 한다 —
+      이 스냅샷 갱신은 write-back 만 한다(다른 어떤 경로도 sources/ 를 쓰지 않는다).
+    - 되돌려 쓴 뒤 그 자료는 빈칸이 없으므로 다음 실행에서 reference 로 처리된다.
+      처음부터 다시 채우려면 `--restore` 로 원본을 먼저 복원할 것.
+    """
+    import shutil
+
+    mode = (course.get("fill") or {}).get("write_back", "none")
+    if mode == "none" and not force and not restore:
+        return {"ch": ch, "mode": mode, "skipped": True, "files": []}
+    src_root = Path(course["paths"]["sources"])
+    backup_root = Path(course["fill"]["backup"])
+    build_ch = Path(course["paths"]["build"]) / ch
+    snap_path = Path(course["paths"]["build"]) / "sources.hashes.json"
+    snap = json.loads(snap_path.read_text(encoding="utf-8")) if snap_path.exists() else None
+
+    mats = [m for m in resolve_materials(ws, course, ch, None)
+            if m["chapter"] == ch and m["kind"] in ("notebook", "code")]
+    n_fill = sum(1 for m in mats if m["role"] == "fill")
+    files = []
+    for m in mats:
+        orig = Path(m["file"])
+        try:
+            rel = orig.relative_to(src_root)
+        except ValueError:
+            files.append({"file": str(orig), "action": "skip", "why": "sources/ 밖의 자료"})
+            continue
+        bak = backup_root / rel
+        if restore:
+            if not bak.exists():
+                files.append({"file": str(orig), "action": "skip", "why": "백업 없음 (되돌려 쓴 적 없음)"})
+                continue
+            shutil.copy2(bak, orig)
+            action = "restored"
+        else:
+            filled = filled_path_for(build_ch, orig, max(n_fill, 1))
+            if not filled:
+                if m["role"] == "fill":
+                    files.append({"file": str(orig), "action": "skip", "why": "practice_filled 없음 — fill-materials 미실행"})
+                continue
+            if detect_blanks(filled)["blanks"]:
+                files.append({"file": str(orig), "action": "skip", "why": "완성본에 잔여 빈칸 — 되돌려 쓰지 않음"})
+                continue
+            if not bak.exists():
+                bak.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(orig, bak)
+            shutil.copy2(filled, orig)
+            action = "written"
+        if snap is not None:
+            snap[rel.as_posix()] = sha256_file(orig)
+        files.append({"file": str(orig), "action": action, "backup": str(bak)})
+    if snap is not None and any(f["action"] in ("written", "restored") for f in files):
+        snap_path.write_text(json.dumps(snap, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return {"ch": ch, "mode": mode, "skipped": False, "files": files}
+
+
 # ── 세션 한도(429) 대기 계산 — run_batch 가 리셋 시각까지 잠들 수 있게 ────
 
 _RESET_RE = re.compile(r"resets?\s*(?:at\s*)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([^)]+)\))?", re.I)
@@ -1325,6 +1409,11 @@ def main(argv=None):
     p.add_argument("--window", type=int, default=240)
     p.add_argument("--json", action="store_true")
 
+    p = sub.add_parser("write-back", help="채운 완성본을 sources/ 원본 자리에 되돌려 씀 (fill.write_back: in_place 일 때)")
+    p.add_argument("ch")
+    p.add_argument("--restore", action="store_true", help="백업(fill.backup)에서 원본 복원")
+    p.add_argument("--force", action="store_true", help="fill.write_back 이 none 이어도 실행")
+
     p = sub.add_parser("limit-wait", help="429 결과 json 의 리셋 문구 → 대기 초 (못 읽으면 exit 1)")
     p.add_argument("--result-json")
     p.add_argument("--text")
@@ -1413,6 +1502,7 @@ def main(argv=None):
             "material_files": {r: sum(1 for e in entries if e["role"] == r)
                                for r in ("reference", "fill", "asset")},
             "promoted_to_fill": [{"file": e["file"], "blanks": e["blanks"]} for e in promoted],
+            "demoted_to_reference": [e["file"] for e in demoted_materials(entries)],
             "paths": course["paths"],
         })
     elif args.cmd == "config":
@@ -1431,10 +1521,16 @@ def main(argv=None):
         entries = resolve_materials(ws, course, args.ch, args.role)
         notice_promotions(entries)
         emit(entries)
+    elif args.cmd == "write-back":
+        try:
+            res = write_back(ws, course, args.ch, restore=args.restore, force=args.force)
+        except (OSError, CourseError) as e:
+            die(str(e))
+        emit(res)
     elif args.cmd == "fill-audit":
         reports = fill_audit(ws, course, args.ch)
         emit(reports)
-        sys.exit(0 if reports and audit_ok(reports) else 1)
+        sys.exit(0 if audit_ok(reports) else 1)  # fill 자료 없음([]) 은 통과
     elif args.cmd == "fill-context":
         if args.notebook:
             nbp = Path(args.notebook)

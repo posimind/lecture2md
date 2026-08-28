@@ -132,6 +132,13 @@ for n in $(seq "$FROM" "$TO"); do
       exit 1
     fi
 
+    if [[ "$cmd" == "fill-materials" ]]; then
+      # fill.write_back: in_place 면 완성본을 sources/ 원본 자리에 되돌려 쓴다 (none 이면 no-op)
+      if ! L2M write-back "$ch" | sed 's/^/    /'; then
+        log "✗ 배치 중단: $ch/write-back 실패"; exit 1
+      fi
+    fi
+
     if [[ "$cmd" == "verify" ]]; then
       # 게이트는 결정론 검사 exit code 로 판단 (LLM 출력에 의존하지 않음)
       set +e
