@@ -9,8 +9,7 @@
     {
       "name": "lecture2md",
       "source": "./",
-      "description": "YouTube 강의 영상 + 부속 자료(pdf/ipynb/code/md)를 통합해 분할·네비게이션이 적용된 상세 markdown 강의 문서 세트를 생성하는 파이프라인",
-      "version": "0.1.5"
+      "description": "YouTube 강의 영상 + 부속 자료(pdf/ipynb/code/md)를 통합해 분할·네비게이션이 적용된 상세 markdown 강의 문서 세트를 생성하는 파이프라인"
     }
   ]
 }
