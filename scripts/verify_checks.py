@@ -32,8 +32,11 @@ from l2m import (  # noqa: E402
     NOTE_NO_VIDEO_RE,
     detect_blanks,
     doc_files,
+    drop_ignored,
+    effective_span,
     fill_audit,
     find_workspace,
+    ignore_ranges,
     iter_files,
     load_course,
     norm_text,
@@ -261,10 +264,13 @@ def check_transcript(rep: Report, course: dict, ch: str, manifest: dict):
     if not path.exists():
         return  # 분량 검사에서 REVIEW 처리
     video = manifest.get("video", {})
-    dur_min = (video.get("t_end", 0) - video.get("t_start", 0)) / 60
+    # 나레이션 없는 구간(transcript.ignore_ranges)은 분자(전사)에서도 분모(길이)에서도
+    # 빼야 한다 — 한쪽만 빼면 밀도가 무너져 멀쩡한 챕터가 FAIL 로 찍힌다.
+    ranges = ignore_ranges(course)
+    dur_min = effective_span(video.get("t_start", 0), video.get("t_end", 0), ranges) / 60
     if dur_min <= 0:
         return
-    m = transcript_metrics(parse_transcript(path), dur_min)
+    m = transcript_metrics(drop_ignored(parse_transcript(path), ranges), dur_min)
     violations = transcript_violations(m, course["verify"])
     if violations:
         rep.fail("전사품질",
@@ -300,13 +306,20 @@ def check_volume(rep: Report, course: dict, ch: str, manifest: dict, header_ts: 
     video = manifest.get("video", {})
     t0, t1 = video.get("t_start", 0), video.get("t_end", 0)
     if t1 > t0 and header_ts:
+        ranges = ignore_ranges(course)
         n_buckets = max(1, (t1 - t0 + BUCKET_SEC - 1) // BUCKET_SEC)
         covered = {(t - t0) // BUCKET_SEC for t in header_ts if t0 <= t < t1}
+        # 나레이션 없는 구간뿐인 버킷은 앵커가 없는 것이 정상 — 기대에서 뺀다.
+        expected = {b for b in range(n_buckets)
+                    if effective_span(t0 + b * BUCKET_SEC,
+                                      min(t0 + (b + 1) * BUCKET_SEC, t1), ranges) > 0}
+        n_buckets = max(1, len(expected))
+        covered &= expected
         need = min(bucket_min, n_buckets)
         rep.info("분량", f"커버리지: {len(covered)}/{n_buckets} 버킷 (10분 단위, 최소 {need})")
         if len(covered) < need:
             rep.review("분량", f"커버리지 버킷 {len(covered)} < {need} — 구간 누락 의심")
-        gaps = sorted(set(range(n_buckets)) - covered)
+        gaps = sorted(expected - covered)
         if len(gaps) > n_buckets // 3:
             rep.review("분량", f"앵커 없는 버킷 {len(gaps)}개: {gaps[:10]}")
 

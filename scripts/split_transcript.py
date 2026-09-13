@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
-from l2m import find_workspace, load_course, die  # noqa: E402
+from l2m import find_workspace, ignore_ranges, in_ranges, load_course, die  # noqa: E402
 
 
 def main():
@@ -36,11 +36,21 @@ def main():
         die("transcript.txt 없음 — transcribe 단계를 먼저 실행하세요")
 
     chapters = json.loads(chapters_path.read_text(encoding="utf-8"))["chapters"]
-    lines = []
+    # 나레이션 없는 구간의 전사(대개 whisper 환각 루프)는 챕터 안쪽에 걸쳐 있어도
+    # 버린다 — 챕터 문서의 근거가 되어서는 안 된다.
+    ranges = ignore_ranges(course)
+    lines, dropped = [], 0
     for line in transcript_path.read_text(encoding="utf-8").splitlines():
         m = re.match(r"\[(\d+)\] ", line)
-        if m:
-            lines.append((int(m.group(1)), line))
+        if not m:
+            continue
+        t = int(m.group(1))
+        if in_ranges(t, ranges):
+            dropped += 1
+            continue
+        lines.append((t, line))
+    if dropped:
+        print(f"무시 구간(transcript.ignore_ranges) 전사 {dropped}줄 제외")
 
     for ch in chapters:
         seg = [l for t, l in lines if ch["t_start"] <= t < ch["t_end"]]

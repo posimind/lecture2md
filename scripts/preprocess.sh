@@ -6,7 +6,7 @@
 #   preprocess.sh ch3             # ch3 에 필요한 단계만 (전역 단계는 필요 시 실행)
 #   preprocess.sh --stage capture # 단일 단계만
 #   preprocess.sh chapters --confirm   # 챕터 제안 검토 후 확정
-#   preprocess.sh --force ...     # state.json 무시하고 재실행
+#   preprocess.sh --force ...     # state.json 무시하고 재실행 (transcribe 는 재전사)
 #
 # 단계: fetch → transcribe → chapters → split → capture → ocr → align → manifest
 # 각 단계는 build/state.json 의 입력 지문을 확인해 완료 단계를 건너뛴다(멱등).
@@ -118,17 +118,26 @@ stage_transcribe() {
   else
     video="$(find_video)"
     [[ -z "$video" ]] && { warn "영상 파일 없음 — fetch 먼저"; exit 1; }
-    local model; model="$(L2M get transcript.whisper_model)"
-    log "공식 자막 없음 → mlx-whisper 전사: $model (장시간 소요)"
-    # --condition-on-previous-text False: 침묵·음악 구간에서 같은 문구를 수 시간
-    # 반복하는 환각 루프 방지 (이전 문맥 조건화가 루프를 계속 끌고 가는 것을 차단)
-    uvx --quiet --from mlx-whisper mlx_whisper "$video" \
-      --model "$model" --language "$LANG_CODE" \
-      --output-dir "$MEDIA" --output-format json \
-      --condition-on-previous-text False
     local wj; wj="$(find "$MEDIA" -maxdepth 1 -name '*.json' -newer "$video" \
       ! -name 'info.json' ! -name '*.meta.json' -print -quit)"
-    [[ -z "$wj" ]] && { warn "whisper 출력 json 을 찾지 못함"; exit 1; }
+    # 품질 게이트 실패 후 course.yaml(ignore_ranges 등)만 고쳐 다시 돌리는 흐름이
+    # 잦다 — 영상보다 새 whisper 출력이 이미 있으면 재전사하지 않고 게이트만 다시
+    # 태운다. 진짜 재전사는 --force (모델 교체·오디오 문제).
+    if [[ $FORCE -eq 0 && -n "$wj" ]]; then
+      log "기존 whisper 출력 재사용: $wj (재전사하려면 --force)"
+    else
+      local model; model="$(L2M get transcript.whisper_model)"
+      log "공식 자막 없음 → mlx-whisper 전사: $model (장시간 소요)"
+      # --condition-on-previous-text False: 침묵·음악 구간에서 같은 문구를 수 시간
+      # 반복하는 환각 루프 방지 (이전 문맥 조건화가 루프를 계속 끌고 가는 것을 차단)
+      uvx --quiet --from mlx-whisper mlx_whisper "$video" \
+        --model "$model" --language "$LANG_CODE" \
+        --output-dir "$MEDIA" --output-format json \
+        --condition-on-previous-text False
+      wj="$(find "$MEDIA" -maxdepth 1 -name '*.json' -newer "$video" \
+        ! -name 'info.json' ! -name '*.meta.json' -print -quit)"
+      [[ -z "$wj" ]] && { warn "whisper 출력 json 을 찾지 못함"; exit 1; }
+    fi
     RUN "$SCRIPT_DIR/transcript_convert.py" "$wj" "$MEDIA/transcript.txt" --source whisper-turbo
   fi
 
@@ -137,8 +146,11 @@ stage_transcribe() {
   RUN "$SCRIPT_DIR/transcript_qa.py" || qa=$?
   if [[ $qa -ge 2 ]]; then
     warn "전사 품질 불량 — 아래를 검토하세요:"
-    warn "  · whisper_model 변경 또는 오디오 확인 후 --stage transcribe --force 재실행"
-    warn "  · 손상 구간이 실제 무음(휴식 등)이면 course.yaml verify.transcript_* 임계치 조정"
+    warn "  · 그 구간에 나레이션이 없으면(뒤에 붙인 원본 영상·음악·긴 휴식) 재전사해도"
+    warn "    결과는 같다 — 위에 출력된 후보를 course.yaml transcript.ignore_ranges 에"
+    warn "    선언하고 다시 실행 (재전사 없이 게이트만 다시 돈다)"
+    warn "  · 나레이션이 있는데 전사가 무너진 것이면 whisper_model 교체 또는 오디오 확인 후"
+    warn "    --stage transcribe --force 로 재전사"
     exit 2
   elif [[ $qa -eq 1 ]]; then
     warn "전사 일부 구간 품질 의심 — 위 보고 구간을 확인하세요 (진행은 계속됨)"

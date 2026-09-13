@@ -570,6 +570,86 @@ else
 fi
 expect 0 "복원 후에도 스냅샷 일치 → verify PASS" uv run --quiet "$VERIFY" ch1 --workspace "$WS"
 
+echo "[27] 나레이션 없는 구간(transcript.ignore_ranges) — 게이트·챕터·분할·verify"
+fresh ignore
+# 본편은 0~1190초, 그 뒤 600초는 해설 없는 원본 영상 → whisper 반복 루프.
+# 재전사해도 오디오가 같아 결과가 같은 상황이므로 선언으로만 풀려야 한다.
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+ws = pathlib.Path(sys.argv[1])
+p = ws / "build" / "ch1" / "transcript.txt"
+real = [l for l in p.read_text().splitlines() if l.startswith("[") and int(l[1:l.index("]")]) < 1200]
+loop = [f"[{t}] 다음 영상에서 만나요." for t in range(1200, 1800, 30)]
+text = "\n".join(real + loop) + "\n"
+p.write_text(text)
+(ws / "build" / "media").mkdir(parents=True, exist_ok=True)
+(ws / "build" / "media" / "transcript.txt").write_text(text)
+EOF
+expect 2 "선언 전: 반복 루프로 게이트 차단" \
+  uv run --quiet "$ROOT/scripts/transcript_qa.py" ch1 --workspace "$WS"
+TOTAL=$((TOTAL + 1))
+# pipefail 이 있어 exit 2 인 게이트를 파이프로 물리면 grep 결과가 가려진다 — 먼저 받는다
+set +e; qa_out="$(uv run --quiet "$ROOT/scripts/transcript_qa.py" ch1 --workspace "$WS" 2>/dev/null)"; set -e
+if grep -q 'ignore_ranges:' <<<"$qa_out" && grep -q -- '- \[1200, 1800\]' <<<"$qa_out"; then
+  printf '  \033[1;32m✓\033[0m 불량 판정이 ignore_ranges 후보(구간 포함)를 출력\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m ignore_ranges 후보 미출력\n'
+  printf '%s\n' "$qa_out"
+fi
+
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "course.yaml"
+p.write_text(p.read_text().replace(
+    "content_type: mixed\n",
+    "content_type: mixed\ntranscript:\n  ignore_ranges: [[1200, 1800]]\n"))
+EOF
+expect 0 "선언 후: 게이트 PASS (재전사 없이)" \
+  uv run --quiet "$ROOT/scripts/transcript_qa.py" ch1 --workspace "$WS"
+TOTAL=$((TOTAL + 1))
+# 분모(챕터 길이)만 줄고 분자(전사)가 남으면 밀도가 무너진다 — 둘 다 보정되는지
+if uv run --quiet "$VERIFY" ch1 --workspace "$WS" 2>&1 | grep -q '전사 불량'; then
+  printf '  \033[1;31m✗\033[0m verify 전사품질이 여전히 FAIL\n'
+else
+  printf '  \033[1;32m✓\033[0m verify 전사품질도 통과 (분자·분모 동시 보정)\n'; PASS=$((PASS + 1))
+fi
+
+# chapters: 무시 구간에 통째로 들어가는 챕터는 버리고, 걸친 챕터는 경계를 자른다
+python3 - "$WS" <<'EOF'
+import sys, json, pathlib
+media = pathlib.Path(sys.argv[1]) / "build" / "media"
+media.mkdir(parents=True, exist_ok=True)
+(media / "info.json").write_text(json.dumps({
+    "duration": 1800,
+    "chapters": [
+        {"title": "본편 앞", "start_time": 0, "end_time": 900},
+        {"title": "본편 뒤", "start_time": 900, "end_time": 1500},
+        {"title": "원본 영상 첨부", "start_time": 1500, "end_time": 1800},
+    ],
+}, ensure_ascii=False))
+EOF
+expect 0 "chapters 재확정"              uv run --quiet "$ROOT/scripts/chapters.py" --workspace "$WS"
+TOTAL=$((TOTAL + 1))
+if python3 - "$WS" <<'EOF'
+import sys, json, pathlib
+ch = json.loads((pathlib.Path(sys.argv[1]) / "build" / "chapters.json").read_text())["chapters"]
+got = [(c["id"], c["t_start"], c["t_end"]) for c in ch]
+sys.exit(0 if got == [("ch1", 0, 900), ("ch2", 900, 1200)] else 1)
+EOF
+then
+  printf '  \033[1;32m✓\033[0m 통째 무시 챕터 제외 + 걸친 챕터 경계 절단\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 챕터 절단/제외 결과 불일치\n'
+  cat "$WS/build/chapters.json"
+fi
+TOTAL=$((TOTAL + 1))
+if uv run --quiet "$ROOT/scripts/split_transcript.py" --workspace "$WS" >/dev/null 2>&1 \
+   && ! grep -q '다음 영상에서 만나요' "$WS/build/ch2/transcript.txt"; then
+  printf '  \033[1;32m✓\033[0m split 이 무시 구간 전사를 버림\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 무시 구간 전사가 챕터에 남음\n'
+fi
+
 echo
 echo "결과: $PASS/$TOTAL 통과"
 [[ "$PASS" == "$TOTAL" ]] || exit 1

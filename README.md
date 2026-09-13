@@ -265,7 +265,9 @@ bash /path/to/lecture2md/scripts/run_batch.sh ch2 ch7        # [--yes: 프롬프
 | 하드랩 | 문단 중간 줄바꿈 (한 문단 = 한 줄 계약) | FAIL |
 
 전사 품질은 독립 실행도 가능: `uv run scripts/transcript_qa.py [chN]`
-(exit 2 = 재전사 필요, make-notes 가 진입 시 자동 게이트).
+(exit 2 = 사용 불가, make-notes 가 진입 시 자동 게이트). 불량 판정이면 반복 루프
+구간을 `transcript.ignore_ranges` 후보로 출력한다 — 그 구간에 나레이션이 없으면
+(본편 뒤에 붙인 원본 영상·음악·긴 휴식) 재전사가 아니라 선언이 정답이다.
 
 ## 6. 트러블슈팅
 
@@ -273,7 +275,8 @@ bash /path/to/lecture2md/scripts/run_batch.sh ch2 ch7        # [--yes: 프롬프
 |---|---|
 | 배치가 조용히 멈춤 | 로그(`build/logs/<cmd>-<ch>.log`) 확인 → 같은 명령 재실행으로 재개 |
 | headless 에서 uv 호출이 거부됨 | 워크스페이스를 대화형으로 한 번 열어 신뢰 승인 (settings.json 활성화). run_batch 는 `--allowedTools` 로 이중 방어됨 |
-| 전사가 같은 문구 반복(환각 루프) | `transcript_qa.py` 가 검출 — `preprocess.sh --stage transcribe --force` 재전사. 임계치는 course.yaml `verify.transcript_*` |
+| 전사가 같은 문구 반복(환각 루프) | `transcript_qa.py` 가 검출. **그 구간에 나레이션이 있으면** 모델 교체 후 `preprocess.sh --stage transcribe --force` 재전사(임계치는 course.yaml `verify.transcript_*`). **나레이션이 없으면**(본편 뒤 원본 영상·음악·긴 휴식) 재전사해도 같다 — 게이트가 출력한 구간을 `transcript.ignore_ranges` 에 선언하고 `preprocess.sh` 재실행(재전사 없이 게이트만 다시 돈다) |
+| 본편이 끝난 뒤 원본 영상이 길게 붙어 있음 | `transcript.ignore_ranges: [[시작초, 끝초]]` — 전사 줄·챕터·커버리지 버킷에서 모두 빠진다. 그 구간만인 챕터는 `chapters` 단계가 버린다 |
 | yt-dlp 다운로드 실패 | fetch 가 원인(연령 제한/멤버십/비공개/지역)을 구분 보고 — `--cookies-from-browser` 인증 안내 참고 |
 | 챕터 경계가 이상함 | `build/chapters.proposed.json` 수정 → `preprocess.sh chapters --confirm`, 또는 course.yaml `chapters:` 에 수동 지정 (최우선) |
 | 완성 문서에 다이어그램이 빠짐 | `/lecture2md:add-frames chN` 으로 재생성 없이 증분 삽입 |

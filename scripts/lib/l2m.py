@@ -122,6 +122,15 @@ def load_course(ws: Path) -> dict:
     tr = data.setdefault("transcript", {})
     tr.setdefault("source", "auto")
     tr.setdefault("whisper_model", "mlx-community/whisper-large-v3-turbo")
+    # 나레이션이 없는 구간 (영상 뒤에 붙인 원본 풀버전, 음악, 긴 휴식).
+    # whisper 는 이런 구간에서 같은 문구를 반복하는 환각 루프에 빠지고, 그 전사가
+    # 하류로 흘러가면 근거 없는 노트가 만들어진다. 재전사해도 오디오가 그대로라
+    # 결과도 그대로다 — 없는 내용이라고 선언하는 것이 유일하게 옳은 처리다.
+    # 여기 선언한 구간은 품질 게이트·챕터·분할·verify 가 모두 없는 것으로 취급한다.
+    try:
+        tr["ignore_ranges"] = parse_time_ranges(tr.get("ignore_ranges") or [])
+    except ValueError as e:
+        raise CourseError(f"transcript.ignore_ranges: {e}")
 
     cap = data.setdefault("capture", {})
     cap.setdefault("tool", "crv")
@@ -809,6 +818,82 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+# ── 무시 구간 (나레이션 없는 영상 구간) ────────────────────────────────
+#
+# transcript.ignore_ranges: [[시작초, 끝초], ...] — 끝초 null 이면 영상 끝까지.
+# transcript_qa / chapters / split_transcript / verify_checks 가 공유한다.
+
+RANGE_OPEN = 10 ** 9  # 끝초 생략 = 영상 끝까지
+
+
+def merge_ranges(spans: list) -> list[list[int]]:
+    """겹치거나 맞닿은 구간을 병합해 정렬된 목록으로."""
+    out: list[list[int]] = []
+    for a, b in sorted((int(x), int(y)) for x, y in spans):
+        if out and a <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return out
+
+
+def parse_time_ranges(raw) -> list[list[int]]:
+    """[[시작초, 끝초], ...] 검증 + 정규화. 끝초 null/생략 = 영상 끝까지."""
+    if not isinstance(raw, list):
+        raise ValueError("[[시작초, 끝초], ...] 목록이어야 합니다")
+    spans = []
+    for i, item in enumerate(raw):
+        if isinstance(item, dict):
+            item = [item.get("start"), item.get("end")]
+        if isinstance(item, (int, float)) or not isinstance(item, (list, tuple)):
+            raise ValueError(f"[{i}] [시작초, 끝초] 형식이어야 합니다 (받은 값: {item!r})")
+        if len(item) == 1:
+            item = [item[0], None]
+        if len(item) != 2:
+            raise ValueError(f"[{i}] 항목은 원소 2개([시작초, 끝초])여야 합니다")
+        try:
+            a = int(item[0])
+            b = RANGE_OPEN if item[1] is None else int(item[1])
+        except (TypeError, ValueError):
+            raise ValueError(f"[{i}] 초는 정수여야 합니다 (받은 값: {item!r})")
+        if a < 0 or b <= a:
+            raise ValueError(f"[{i}] 0 <= 시작 < 끝 이어야 합니다 (받은 값: [{a}, {item[1]}])")
+        spans.append([a, b])
+    return merge_ranges(spans)
+
+
+def ignore_ranges(course: dict) -> list[list[int]]:
+    return (course.get("transcript") or {}).get("ignore_ranges") or []
+
+
+def in_ranges(t: int, ranges: list) -> bool:
+    return any(a <= t < b for a, b in ranges)
+
+
+def ranges_overlap(t0: int, t1: int, ranges: list) -> int:
+    """[t0, t1) 중 무시 구간에 덮인 초."""
+    return sum(max(0, min(t1, b) - max(t0, a)) for a, b in ranges)
+
+
+def effective_span(t0: int, t1: int, ranges: list) -> int:
+    """[t0, t1) 에서 무시 구간을 뺀 실제 내용 길이(초)."""
+    return max(0, (t1 - t0) - ranges_overlap(t0, t1, ranges))
+
+
+def clip_span(t0: int, t1: int, ranges: list) -> tuple[int, int] | None:
+    """구간의 앞뒤에 걸친 무시 구간을 잘라낸다. 전부 무시면 None."""
+    for a, b in ranges:
+        if a <= t0 < b:
+            t0 = min(b, t1)
+        if a < t1 <= b:
+            t1 = max(a, t0)
+    return (t0, t1) if t1 > t0 else None
+
+
+def drop_ignored(entries: list[tuple[int, str]], ranges: list) -> list[tuple[int, str]]:
+    return [(t, x) for t, x in entries if not in_ranges(t, ranges)] if ranges else entries
 
 
 # ── 전사 파싱 / 품질 지표 (transcript_qa.py · verify_checks.py 공용) ────

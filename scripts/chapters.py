@@ -27,7 +27,14 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
-from l2m import find_workspace, load_course, resolve_materials, die  # noqa: E402
+from l2m import (  # noqa: E402
+    clip_span,
+    die,
+    find_workspace,
+    ignore_ranges,
+    load_course,
+    resolve_materials,
+)
 
 
 def load_info(build: Path) -> dict:
@@ -37,11 +44,33 @@ def load_info(build: Path) -> dict:
     return json.loads(info_path.read_text(encoding="utf-8"))
 
 
-def finalize(build: Path, source: str, chapters: list[dict], duration: int) -> None:
+def finalize(build: Path, source: str, chapters: list[dict], duration: int,
+             ranges: list | None = None) -> None:
+    ranges = ranges or []
     chapters = sorted(chapters, key=lambda c: c["t_start"])
     for i, ch in enumerate(chapters):
-        ch["id"] = f"ch{i + 1}"
         ch["t_end"] = chapters[i + 1]["t_start"] if i + 1 < len(chapters) else duration
+
+    # 나레이션 없는 구간(transcript.ignore_ranges)에 걸친 챕터는 경계를 잘라내고,
+    # 통째로 들어가는 챕터는 버린다 — 근거 없는 챕터 문서가 만들어지는 것을 막는다.
+    kept, dropped = [], []
+    for ch in chapters:
+        span = clip_span(ch["t_start"], ch["t_end"], ranges)
+        if span is None:
+            dropped.append(ch)
+            continue
+        ch["t_start"], ch["t_end"] = span
+        kept.append(ch)
+    if dropped:
+        print(f"무시 구간(transcript.ignore_ranges)에 포함된 챕터 {len(dropped)}개 제외:")
+        for ch in dropped:
+            print(f"    [{ch['t_start']:>6}s ~ {ch['t_end']:>6}s]  {ch['title']}")
+    if not kept:
+        die("모든 챕터가 무시 구간에 들어갑니다 — transcript.ignore_ranges 를 확인하세요")
+    chapters = kept
+
+    for i, ch in enumerate(chapters):
+        ch["id"] = f"ch{i + 1}"
     out = {"source": source, "confirmed": True, "chapters": chapters}
     (build / "chapters.json").write_text(
         json.dumps(out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
@@ -135,6 +164,7 @@ def main():
 
     info = load_info(build)
     duration = int(info.get("duration") or 0)
+    ranges = ignore_ranges(course)
 
     if args.confirm:
         if not proposed_path.exists():
@@ -143,19 +173,19 @@ def main():
         bad = [c for c in prop["chapters"] if c.get("t_start") is None]
         if bad:
             die(f"t_start 가 비어 있는 챕터 {len(bad)}개 — 제안 파일을 편집해 채우세요")
-        finalize(build, prop["source"] + "+confirmed", prop["chapters"], duration)
+        finalize(build, prop["source"] + "+confirmed", prop["chapters"], duration, ranges)
         return
 
     # 1) 수동 지정 최우선
     manual = from_manual(course, duration)
     if manual:
-        finalize(build, "manual", manual, duration)
+        finalize(build, "manual", manual, duration, ranges)
         return
 
     # 2) YouTube 챕터 메타데이터 → 그대로 사용
     yt = from_youtube(info)
     if yt:
-        finalize(build, "youtube", yt, duration)
+        finalize(build, "youtube", yt, duration, ranges)
         return
 
     # 3) pdf 목차 + 전사 매칭 → 제안 (자동 확정 금지)

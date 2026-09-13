@@ -168,6 +168,8 @@ paths:
 transcript:
   source: auto                 # auto: 공식 자막 우선, 없으면 whisper
   whisper_model: mlx-community/whisper-large-v3-turbo
+  ignore_ranges: []            # 나레이션 없는 구간 [[시작초, 끝초], ...] (끝 null = 영상 끝)
+                               # 품질 게이트·챕터·분할·verify 가 없는 것으로 취급
 domain_glossary: [AUTOSAR, ara::com, SOME/IP, Adaptive Platform, Execution Management]
 chapters: auto                 # §7.2 의 3단계 폴백. 수동 지정 시 목록 기입
 content_type: code             # code | theory | mixed — make-notes 절차 분기
