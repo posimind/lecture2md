@@ -13,12 +13,24 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
-from l2m import classify_frame_kind, find_workspace, load_course, die  # noqa: E402
+from l2m import (  # noqa: E402
+    chapter_marks,
+    frame_kind,
+    die,
+    distinctive_ocr,
+    find_workspace,
+    load_course,
+    norm_text,
+    parse_transcript,
+    ubiquitous_lines,
+)
 
 MANIFEST_SCHEMA = 1
+SUBTITLE_WINDOW_SEC = 12  # 프레임 시각 ±이 범위의 전사를 화면 자막 대조 창으로
 
 
 def build_one(course: dict, ch_meta: dict, video_id: str) -> dict:
@@ -34,34 +46,48 @@ def build_one(course: dict, ch_meta: dict, video_id: str) -> dict:
     if meta_path.exists():
         source = json.loads(meta_path.read_text(encoding="utf-8")).get("source", "unknown")
 
-    frames_meta = []
+    entries = parse_transcript(transcript)
+
     frames_json = ch_dir / "frames.json"
     align = {}
     align_json = ch_dir / "align.json"
     if align_json.exists():
         align = json.loads(align_json.read_text(encoding="utf-8"))
     aligned_frames = align.get("frames", {})
-    if frames_json.exists():
-        for f in json.loads(frames_json.read_text(encoding="utf-8")):
-            if f.get("dup_of"):
-                continue  # OCR 텍스트가 직전 프레임과 같음 (ocr_frames 가 표시) — 계약에서 제외
-            ocr_rel = f"frames_ocr/{Path(f['file']).stem}.txt"
-            ocr_path = ch_dir / ocr_rel
-            a = aligned_frames.get(f["file"]) or {}
-            # 캡처 도구가 kind 를 주면 존중, 아니면 결정론 1차 분류
-            # (slide=pdf 정렬 / code=OCR 코드 토큰 / unknown=열람 후보)
-            kind = f.get("kind")
-            if not kind or kind == "unknown":
-                ocr_text = ocr_path.read_text(encoding="utf-8") if ocr_path.exists() else None
-                kind = classify_frame_kind(ocr_text, a.get("page"))
-            frames_meta.append({
-                "file": f["file"],
-                "t": f["t"],
-                "kind": kind,
-                "ocr": ocr_rel if ocr_path.exists() else None,
-                "pdf": a.get("pdf"),
-                "pdf_page": a.get("page"),
-            })
+
+    raw = [f for f in json.loads(frames_json.read_text(encoding="utf-8"))
+           if not f.get("dup_of")] if frames_json.exists() else []
+    # dup_of: OCR 텍스트가 직전 프레임과 같음 (ocr_frames 가 표시) — 계약에서 제외
+
+    # 1차: OCR 원문을 모아 "챕터 내내 찍히는 줄"(채널 워터마크·고정 UI)을 찾는다.
+    ocr_paths = [ch_dir / f"frames_ocr/{Path(f['file']).stem}.txt" for f in raw]
+    ocr_texts = [p.read_text(encoding="utf-8") if p.exists() else None for p in ocr_paths]
+    triage = course["capture"]["frame_triage"] == "auto"
+    common = ubiquitous_lines(ocr_texts) if triage else set()
+
+    frames_meta = []
+    for f, ocr_path, ocr_text in zip(raw, ocr_paths, ocr_texts):
+        a = aligned_frames.get(f["file"]) or {}
+        # 화면에 박힌 자막은 그 시점 전사와 같은 말이다 — 대조 창을 만들어 걷어낸다
+        window = norm_text(" ".join(
+            x for t, x in entries
+            if f["t"] - SUBTITLE_WINDOW_SEC <= t <= f["t"] + SUBTITLE_WINDOW_SEC))
+        own = distinctive_ocr(ocr_text, common, window) if triage else ocr_text
+        # 캡처 도구가 kind 를 주면 존중, 아니면 결정론 1차 분류
+        # (slide=pdf 정렬 / code=OCR 코드 토큰 / footage=화면 고유 텍스트 없음 / unknown=열람 후보)
+        kind = f.get("kind")
+        if not kind or kind == "unknown":
+            kind = frame_kind(ocr_text, own, a.get("page"),
+                              ocr_available=ocr_path.exists(),
+                              allow_footage=triage)
+        frames_meta.append({
+            "file": f["file"],
+            "t": f["t"],
+            "kind": kind,
+            "ocr": f"frames_ocr/{ocr_path.stem}.txt" if ocr_path.exists() else None,
+            "pdf": a.get("pdf"),
+            "pdf_page": a.get("page"),
+        })
 
     manifest_path = ch_dir / "manifest.json"
     sections = []
@@ -80,6 +106,8 @@ def build_one(course: dict, ch_meta: dict, video_id: str) -> dict:
             "t_end": ch_meta["t_end"],
         },
         "transcript": {"path": "transcript.txt", "ts_unit": "sec", "source": source},
+        # chapter_marks: 이 챕터에 흡수된 원래 챕터 경계 (문서 안 H2 골격)
+        "chapter_marks": chapter_marks(ch_meta),
         "frames": frames_meta,
         "slide_timeline": align.get("slide_timeline", []),
         "unaligned": align.get("unaligned", {"frames": [], "pdf_pages": []}),
@@ -114,7 +142,10 @@ def main():
         out = build / ch_meta["id"] / "manifest.json"
         out.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
                        encoding="utf-8")
+        kinds = Counter(f["kind"] for f in manifest["frames"])
         print(f"{ch_meta['id']}: frames={len(manifest['frames'])} "
+              f"({', '.join(f'{k}={n}' for k, n in sorted(kinds.items())) or '-'}) "
+              f"marks={len(manifest['chapter_marks'])} "
               f"timeline={len(manifest['slide_timeline'])} → {out}")
 
 

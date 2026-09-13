@@ -1,13 +1,21 @@
 # lecture2md
 
-프리젠테이션 위주의 장시간(1~9시간) YouTube 강의 영상과 부속 자료(pdf 슬라이드,
-ipynb, 샘플 코드, md)를 **통합**하여, 분할·네비게이션·타임스탬프 링크가 적용된
-상세 markdown 강의 문서 세트를 생성하는 **Claude Code 플러그인**.
+YouTube 영상과 부속 자료(pdf 슬라이드, ipynb, 샘플 코드, md)를 **통합**하여,
+분할·네비게이션·타임스탬프 링크가 적용된 상세 markdown 문서 세트를 생성하는
+**Claude Code 플러그인**.
+
+두 갈래를 다룬다:
+
+- **부속 자료가 있는 강의** (1~9시간 프리젠테이션·코드 실습) — `content_type: code|theory|mixed`
+- **부속 자료가 없는 기술 콘텐츠 영상** (해설·분석·발표·리뷰·인터뷰) — `content_type: talk`.
+  슬라이드 pdf 도 실습 자료도 없으므로 골격은 영상의 챕터 마크와 전사의 주제
+  전환에서 얻고, 발표된 사실·화자의 해석·작성자의 추론을 구분해 쓴다.
 
 ```
 YouTube 영상 ──▶ 전처리(전사+프레임+정렬) ──────────────────┐
 sources/ 자료 ──▶ /ingest (정규화 md) ──────────────────────┼──▶ /make-notes ──▶ /merge ──▶ docs/
 실습 빈칸    ──▶ /fill-materials (영상 근거로 채움 → 정규화 md) ┘
+        (자료가 없으면 가운데 두 줄은 건너뛴다)
 ```
 
 설계 원칙·인터페이스 계약 전문: [.claude/plan/lecture2md-workspace-plan.md](.claude/plan/lecture2md-workspace-plan.md)
@@ -279,6 +287,8 @@ bash /path/to/lecture2md/scripts/run_batch.sh ch2 ch7        # [--yes: 프롬프
 | 본편이 끝난 뒤 원본 영상이 길게 붙어 있음 | `transcript.ignore_ranges: [[시작초, 끝초]]` — 전사 줄·챕터·커버리지 버킷에서 모두 빠진다. 그 구간만인 챕터는 `chapters` 단계가 버린다 |
 | yt-dlp 다운로드 실패 | fetch 가 원인(연령 제한/멤버십/비공개/지역)을 구분 보고 — `--cookies-from-browser` 인증 안내 참고 |
 | 챕터 경계가 이상함 | `build/chapters.proposed.json` 수정 → `preprocess.sh chapters --confirm`, 또는 course.yaml `chapters:` 에 수동 지정 (최우선) |
+| 챕터가 잘게 쪼개져 문장 몇 줄짜리 문서가 나옴 | 콘텐츠 영상의 YouTube 챕터 마크는 30초~몇 분 단위다 — `chapter_min_sec` 을 올려 이웃에 흡수시킨다. 흡수된 경계는 manifest `chapter_marks` 로 남아 문서 안 H2 골격이 되므로 주제 구분을 잃지 않는다 |
+| 말하는 사람·b롤 프레임이 너무 많아 열람 비용이 큼 | 전처리가 상시 표시 텍스트(워터마크·UI)와 화면 자막을 걷어낸 뒤 화면 고유 텍스트가 없는 프레임을 `kind: footage` 로 내린다(실측: 152장 중 84장). make-notes 는 이 프레임을 열지 않는다. 라벨 적은 다이어그램까지 걸러지면 `capture.frame_triage: off` |
 | 완성 문서에 다이어그램이 빠짐 | `/lecture2md:add-frames chN` 으로 재생성 없이 증분 삽입 |
 | crv 캡처 도구 | 스텁 상태 — `L2M_CRV_CMD` 템플릿 주입 전까지 alt 폴백(scenedetect+phash) 자동 사용 |
 | 코드 화면 프레임이 수십 분씩 없음 | 타이핑 화면은 장면 전환이 없다 — `capture.sample_every_sec`(code/mixed 기본 30초) 주기 샘플링 + OCR 텍스트 중복 제거(`ocr_dedup_ratio`)로 `preprocess.sh --stage capture --force` 재캡처 |

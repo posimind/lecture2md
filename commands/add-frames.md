@@ -24,6 +24,7 @@ uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" get output.frame_images
 
 1. **후보 선별**: manifest `frames[].kind` 로 1차 분류 (전처리가 기록) —
    `code` 제외(코드 화면), `slide` 제외(pdf 정본이 이미 병합됨),
+   `footage` 제외(화면 고유 텍스트가 없는 영상 장면 — 말하는 사람·b롤),
    **`unknown` 만 후보**. 후보는 OCR 텍스트로 추린 뒤 Read 도구로 열어
    확인한다 (전 프레임 열람 금지).
 2. **채택 기준** (make-notes 4번 단계와 동일): 산문만으로 전달이 손실되는

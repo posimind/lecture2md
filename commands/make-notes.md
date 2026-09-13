@@ -56,12 +56,14 @@ manifest 가 없으면 중단하고 전처리(`preprocess.sh`)를 안내하라.
 3. **content_type 분기** — 해당 참조 문서를 먼저 읽고 따르라:
    - `code` → `${CLAUDE_PLUGIN_ROOT}/skills/lecture2md/references/code.md`
    - `theory` → `${CLAUDE_PLUGIN_ROOT}/skills/lecture2md/references/theory.md`
+   - `talk` → `${CLAUDE_PLUGIN_ROOT}/skills/lecture2md/references/talk.md`
    - `mixed` → `${CLAUDE_PLUGIN_ROOT}/skills/lecture2md/references/mixed.md`
 4. **프레임 이미지 포함** (`output.frame_images` 정책, 기본 diagrams):
    섹션별로 manifest `frames` 중 해당 시간 구간의 프레임을 검토한다.
    - **1차 선별은 manifest `frames[].kind` 로** (전처리가 결정론 분류):
      `code` → 텍스트 전사 대상(이미지 금지), `slide` → pdf 정본 우선
-     (2번 규칙) 구간이므로 제외, **`unknown` 만 이미지 후보**다.
+     (2번 규칙) 구간이므로 제외, `footage` → 화면 고유 텍스트가 없는 영상
+     장면(말하는 사람·b롤) 이므로 **열지 말 것**, **`unknown` 만 이미지 후보**다.
      후보는 OCR 텍스트(짧은 라벨·구조어·표 형태 여부)로 추린 뒤, 남은
      것만 Read 도구로 직접 열어 확인한다 (전 프레임 열람 금지 — 비용).
    - **채택 기준**: 산문만으로 전달이 손실되는 시각 구조(도표, UML,
@@ -80,8 +82,9 @@ manifest 가 없으면 중단하고 전처리(`preprocess.sh`)를 안내하라.
    - 링크 경로는 최종 docs/ 기준 상대경로다 — build/chN/notes.md 에서 보면
      깨져 보이는 것이 정상이며 merge 후 유효해진다.
 5. **요약 금지 — 상세 서술.** 목표 분량: notes 글자수 / transcript 글자수 =
-   `verify.notes_ratio` 범위 (기본 0.5~0.7). 강사의 진행 순서(타임스탬프 순)를
-   골격으로 유지한다.
+   `verify.notes_ratio` 범위 (강의 기본 0.5~0.7, talk 기본 0.4~0.75).
+   진행 순서(타임스탬프 순)를 골격으로 유지한다 — 부속 자료가 없는 영상이면
+   manifest `chapter_marks` 가 그 골격의 1순위 근거다.
    **단, 근거 우선이 분량보다 우선한다**: transcript·frames·ingested 에 없는
    내용을 지어내 분량을 채우지 말 것. 근거가 부족한 구간은 짧게 쓰고 그
    사실을 표기하는 것이 정답이다.

@@ -77,6 +77,16 @@ def find_workspace(start: str | None = None) -> Path:
     )
 
 
+def _section(data: dict, key: str) -> dict:
+    """매핑 블록을 꺼낸다. `verify:` 아래를 전부 주석 처리하면 yaml 이 None 을 주는데,
+    setdefault 는 그 None 을 그대로 돌려줘 AttributeError 로 터진다."""
+    val = data.get(key)
+    if not isinstance(val, dict):
+        val = {}
+    data[key] = val
+    return val
+
+
 def load_course(ws: Path) -> dict:
     import yaml
 
@@ -116,10 +126,13 @@ def load_course(ws: Path) -> dict:
 
     data.setdefault("language", "ko")
     data.setdefault("content_type", "mixed")
-    if data["content_type"] not in ("code", "theory", "mixed"):
-        raise CourseError(f"content_type={data['content_type']!r} (code|theory|mixed)")
+    # talk: 부속 자료 없이 화자의 진행만으로 굴러가는 기술 콘텐츠 영상
+    # (해설·분석·발표·인터뷰). 슬라이드 pdf 도 실습 노트북도 없어서 theory 의
+    # slide_timeline 골격도, code 의 정본 코드도 쓸 수 없다.
+    if data["content_type"] not in ("code", "theory", "mixed", "talk"):
+        raise CourseError(f"content_type={data['content_type']!r} (code|theory|mixed|talk)")
 
-    tr = data.setdefault("transcript", {})
+    tr = _section(data, "transcript")
     tr.setdefault("source", "auto")
     tr.setdefault("whisper_model", "mlx-community/whisper-large-v3-turbo")
     # 나레이션이 없는 구간 (영상 뒤에 붙인 원본 풀버전, 음악, 긴 휴식).
@@ -132,17 +145,28 @@ def load_course(ws: Path) -> dict:
     except ValueError as e:
         raise CourseError(f"transcript.ignore_ranges: {e}")
 
-    cap = data.setdefault("capture", {})
+    cap = _section(data, "capture")
     cap.setdefault("tool", "crv")
     cap.setdefault("min_gap_sec", 2)
     cap.setdefault("dedup", "phash")
     # 주기 샘플링(초): 타이핑 화면은 장면 전환이 없어 scenedetect 만으로는 코드 화면
     # 근거가 수십 분씩 비는다 — code/mixed 는 기본 30초, theory 는 끔(0).
     # 샘플 프레임의 중복은 phash 가 아니라 OCR 텍스트 유사도로 거른다 (ocr 단계).
-    cap.setdefault("sample_every_sec", 30 if data["content_type"] in ("code", "mixed") else 0)
+    cap.setdefault("sample_every_sec", 30 if data["content_type"] in ("code", "mixed") else 0)  # theory·talk 는 장면 전환만
     cap.setdefault("ocr_dedup_ratio", 0.97)
+    # frame_triage: auto — 상시 표시 텍스트(워터마크·UI)와 화면 자막을 걷어낸 뒤
+    # 화면 고유 텍스트가 없는 프레임을 kind: footage 로 내려 열람 대상에서 뺀다.
+    # off — 판정하지 않는다 (라벨이 거의 없는 다이어그램이 걸러질 때).
+    # YAML 1.1 은 따옴표 없는 off/no 를 boolean False 로, on/yes 를 True 로 읽는다 —
+    # 사용자가 `frame_triage: off` 라고 쓰는 것이 자연스러우므로 boolean 도 받는다.
+    triage = cap.setdefault("frame_triage", "auto")
+    if isinstance(triage, bool):
+        triage = "auto" if triage else "off"
+    cap["frame_triage"] = str(triage).lower()
+    if cap["frame_triage"] not in ("auto", "off"):
+        raise CourseError(f"capture.frame_triage={triage!r} (auto|off)")
 
-    out = data.setdefault("output", {})
+    out = _section(data, "output")
     out.setdefault("split", "chapter")
     out.setdefault("max_chars_per_file", 60000)
     out.setdefault("filename", "{ch}-{nn}-{slug}.md")
@@ -152,15 +176,19 @@ def load_course(ws: Path) -> dict:
     if out["split"] not in ("chapter", "section"):
         raise CourseError(f"output.split={out['split']!r} (chapter|section)")
 
-    ver = data.setdefault("verify", {})
-    ver.setdefault("notes_ratio", [0.5, 0.7])
+    ver = _section(data, "verify")
+    # notes_ratio 는 "요약으로 퇴화하지 않았는가" 의 하한이다. 강의 전사는 반복·
+    # 군말이 많아 0.5~0.7 이 적정이지만, 대본이 있는 콘텐츠 영상(talk)은 전사
+    # 자체가 이미 조밀해 같은 하한을 요구하면 전사 재작성밖에 답이 없다.
+    ver.setdefault("notes_ratio", [0.4, 0.75] if data["content_type"] == "talk"
+                   else [0.5, 0.7])
     ver.setdefault("coverage_bucket_min", 5)
     # 전사 품질 임계치 (whisper 반복 루프·침묵 환각 검출)
     ver.setdefault("transcript_min_chars_per_min", 60)
     ver.setdefault("transcript_min_uniqueness", 0.5)
     ver.setdefault("transcript_max_top_share", 0.2)
 
-    al = data.setdefault("align", {})
+    al = _section(data, "align")
     al.setdefault("threshold", 0.55)
 
     mats = data.setdefault("materials", [])
@@ -189,7 +217,7 @@ def load_course(ws: Path) -> dict:
     # fill: 채운 완성본을 sources/ 원본 자리에 되돌려 쓸지.
     #   write_back: none(기본 — sources 불변) | in_place(원본을 backup 에 보존하고 완성본으로 교체,
     #               해시 스냅샷 갱신). 되돌리기: l2m.py write-back chN --restore
-    fl = data.setdefault("fill", {})
+    fl = _section(data, "fill")
     fl.setdefault("write_back", "none")
     if fl["write_back"] not in ("none", "in_place"):
         raise CourseError(f"fill.write_back={fl['write_back']!r} (none|in_place)")
@@ -198,6 +226,20 @@ def load_course(ws: Path) -> dict:
 
     data.setdefault("models", {})
     data.setdefault("chapters", "auto")
+    # 이보다 짧은 챕터는 이웃에 흡수한다 (0 = 끔). YouTube 챕터 마크는 30초~몇 분
+    # 단위라 그대로 두면 문장 몇 줄짜리 문서가 생긴다 — 강의 챕터(수십 분)와
+    # 콘텐츠 영상의 챕터 마크는 같은 단위가 아니다. 흡수된 마크는 사라지지 않고
+    # chapters.json 의 marks 로 남아 문서의 H2 골격이 된다.
+    try:
+        data["chapter_min_sec"] = int(data.get("chapter_min_sec") or 0)
+    except (TypeError, ValueError):
+        raise CourseError("chapter_min_sec: 정수(초)여야 합니다")
+    if data["chapter_min_sec"] < 0:
+        raise CourseError("chapter_min_sec: 0 이상이어야 합니다")
+
+    gl = data.setdefault("domain_glossary", [])
+    if not isinstance(gl, list) or any(not isinstance(x, str) for x in gl):
+        raise CourseError("domain_glossary: 문자열 목록이어야 합니다")
     return data
 
 
@@ -896,6 +938,45 @@ def drop_ignored(entries: list[tuple[int, str]], ranges: list) -> list[tuple[int
     return [(t, x) for t, x in entries if not in_ranges(t, ranges)] if ranges else entries
 
 
+# ── 챕터 마크 병합 (chapters.py) ────────────────────────────────────────
+#
+# 강의 챕터는 수십 분 단위지만 콘텐츠 영상의 YouTube 챕터 마크는 30초~몇 분
+# 단위다. 그대로 문서로 쪼개면 문장 몇 줄짜리 파일이 생기고 prev/next 를 오가는
+# 독서가 된다. chapter_min_sec 미만은 이웃에 흡수하되, 흡수된 마크는 버리지 않고
+# marks 로 남겨 문서 안의 H2 골격으로 쓴다.
+
+
+def chapter_marks(ch: dict) -> list[dict]:
+    """챕터의 마크 목록 — 없으면 챕터 자신이 유일한 마크."""
+    marks = ch.get("marks") or [{"title": ch["title"], "t": ch["t_start"]}]
+    return [m for m in marks if ch["t_start"] <= m["t"] < ch["t_end"]] or \
+        [{"title": ch["title"], "t": ch["t_start"]}]
+
+
+def merge_short_chapters(chapters: list[dict], min_sec: int) -> list[dict]:
+    """min_sec 미만 챕터를 이웃(앞 우선)에 흡수한다. 제목은 더 긴 쪽을 남긴다."""
+    out = [dict(c, marks=chapter_marks(c)) for c in chapters]
+    if min_sec <= 0:
+        return out
+    while len(out) > 1:
+        short = next((i for i, c in enumerate(out)
+                      if c["t_end"] - c["t_start"] < min_sec), None)
+        if short is None:
+            break
+        j = short - 1 if short > 0 else short + 1
+        lo, hi = min(short, j), max(short, j)
+        a, b = out[lo], out[hi]
+        keep = max((a, b), key=lambda x: x["t_end"] - x["t_start"])
+        out[lo] = {
+            "title": keep["title"],
+            "t_start": a["t_start"],
+            "t_end": b["t_end"],
+            "marks": sorted(a["marks"] + b["marks"], key=lambda m: m["t"]),
+        }
+        del out[hi]
+    return out
+
+
 # ── 전사 파싱 / 품질 지표 (transcript_qa.py · verify_checks.py 공용) ────
 
 TRANSCRIPT_LINE_RE = re.compile(r"\[(\d+)\] (.*)")
@@ -1357,18 +1438,89 @@ CODE_TOKEN_RE = re.compile(
 CODE_MIN_HITS = 8  # UI 크롬(메뉴·목차)이 많은 Colab 화면도 코드 줄이 이만큼이면 code
 
 
-def classify_frame_kind(ocr_text: str | None, pdf_page: int | None) -> str:
+UBIQUITOUS_RATIO = 0.5   # 챕터 프레임의 이 비율 이상에 나오는 OCR 줄 = 상시 표시
+UBIQUITOUS_MIN_FRAMES = 5  # 표본이 이보다 적으면 상시 표시 판정을 하지 않는다
+SUBTITLE_MIN_CHARS = 6     # 이보다 짧은 줄은 전사 대조 대상에서 제외 (우연 일치 방지)
+# 화면 고유 텍스트가 이보다 짧으면 문서에 실을 시각 정보가 아니다. 로고가 프레임마다
+# 다르게 인식되는 탓에 빈도 계산만으로는 워터마크 잔해가 남는데(실측: 로고 한 개가
+# chaplay/차플레이/자플레이/chapay… 로 흩어짐), 잔해는 짧다는 성질로 걸러진다.
+MIN_DISTINCTIVE_CHARS = 12
+# 크롬·워터마크는 짧은 라벨이다("투데이", "File Edit View Run"). 이보다 길게 반복되는
+# 줄은 화면의 내용일 가능성이 높으므로 상시 표시로 보지 않는다.
+MAX_CHROME_CHARS = 24
+
+
+def ubiquitous_lines(ocr_texts: list[str | None]) -> set[str]:
+    """챕터 내내 같은 자리에 찍히는 줄(채널 워터마크·로고·고정 UI)의 정규화 형태.
+
+    이런 줄은 프레임이 무엇을 보여 주는지에 대해 아무 정보도 주지 않는데,
+    OCR 텍스트가 비어 있지 않다는 이유로 프레임을 "열람 후보" 로 남겨 둔다.
+    """
+    from collections import Counter
+
+    texts = [t for t in ocr_texts if t and t.strip()]
+    if len(texts) < UBIQUITOUS_MIN_FRAMES:
+        return set()
+    seen = Counter()
+    for t in texts:
+        keys = set()
+        for ln in t.splitlines():
+            n = norm_text(ln)
+            # 코드 줄과 긴 본문은 반복돼도 "상시 표시" 가 아니라 화면의 내용이다.
+            # 강사가 타이핑하며 쌓이는 코드는 앞줄일수록 여러 프레임에 걸쳐 나타나는데,
+            # 이것을 워터마크로 오인하면 코드 화면이 통째로 footage 로 버려진다.
+            if not n or len(n) > MAX_CHROME_CHARS or CODE_TOKEN_RE.search(ln):
+                continue
+            keys.add(n)
+        seen.update(keys)
+    cut = len(texts) * UBIQUITOUS_RATIO
+    return {ln for ln, n in seen.items() if n >= cut}
+
+
+def distinctive_ocr(ocr_text: str | None, common: set[str], transcript_window: str) -> str:
+    """프레임 고유의 화면 텍스트만 남긴다 — 상시 표시 줄과 화면에 박힌 자막을 뺀다.
+
+    화면에 박힌 자막(hard sub)은 그 시점 전사와 같은 말이라 프레임을 열어도
+    전사에 없는 정보가 나오지 않는다. 남는 것이 없으면 그 프레임은 영상 장면일 뿐이다.
+    """
+    if not ocr_text:
+        return ""
+    keep = []
+    for ln in ocr_text.splitlines():
+        n = norm_text(ln)
+        if not n or n in common:
+            continue
+        if len(n) >= SUBTITLE_MIN_CHARS and transcript_window \
+                and text_supported(ln, transcript_window, chunk=6, ratio=0.8):
+            continue  # 화면 자막 = 전사 중복
+        keep.append(ln.strip())
+    return "\n".join(keep)
+
+
+def classify_frame_kind(ocr_text: str | None, pdf_page: int | None,
+                        ocr_available: bool = True, allow_footage: bool = True) -> str:
     """프레임 결정론 1차 분류: slide / code / unknown.
 
     - slide: 슬라이드 pdf 페이지에 정렬됨 (align 결과 — 확정 신호)
     - code:  OCR 라인 다수가 코드 토큰을 포함 (보수적 휴리스틱)
+    - footage: 화면 고유 텍스트가 없음 — 말하는 사람·b롤 등 영상 장면
     - unknown: 판단 유보 — 판서·데모·다이어그램 등, LLM 열람 후보
 
     확정 판단이 아니라 make-notes/add-frames 의 프레임 열람 비용을 줄이는
-    힌트다. 애매하면 unknown 으로 남긴다.
+    힌트다. 애매하면 unknown 으로 남긴다. ocr_text 는 상시 표시 줄·화면 자막을
+    걷어낸 뒤의 고유 텍스트여야 한다 (distinctive_ocr).
+
+    ocr_available=False 는 "OCR 을 돌리지 못했다" 는 뜻이다 — 텍스트가 없는 것과
+    구분해야 한다. OCR 부재를 footage 로 단정하면 도구 미설치 한 번에 시각 자료가
+    통째로 조용히 사라진다. allow_footage=False (capture.frame_triage: off) 면
+    footage 판정을 하지 않는다 — 라벨이 거의 없는 다이어그램까지 걸러질 때의 탈출구.
     """
     if pdf_page:
         return "slide"
+    if not ocr_available:
+        return "unknown"
+    if allow_footage and len(norm_text(ocr_text or "")) < MIN_DISTINCTIVE_CHARS:
+        return "footage"
     if not ocr_text:
         return "unknown"
     lines = [ln for ln in ocr_text.splitlines() if ln.strip()]
@@ -1377,6 +1529,22 @@ def classify_frame_kind(ocr_text: str | None, pdf_page: int | None) -> str:
     hits = sum(1 for ln in lines if CODE_TOKEN_RE.search(ln))
     # 비율 또는 절대 수 — 노트북 화면은 메뉴·목차 줄이 코드 줄보다 많다
     return "code" if hits / len(lines) >= 0.4 or hits >= CODE_MIN_HITS else "unknown"
+
+
+def frame_kind(raw_ocr: str | None, own_ocr: str | None, pdf_page: int | None,
+               ocr_available: bool = True, allow_footage: bool = True) -> str:
+    """트리아지 결과(own)로 분류하되, 코드 화면은 절대 footage 로 버리지 않는다.
+
+    같은 코드 화면이 챕터의 절반 넘게 떠 있으면 그 코드 줄이 "상시 표시" 로 걸릴 수
+    있다. ubiquitous_lines 가 코드 줄을 제외해 1차로 막지만, 그래도 빠져나가는
+    경우를 위한 불변식이다 — 코드 강의에서 코드 화면이 조용히 사라지는 것은
+    이 트리아지가 줄이려는 비용보다 훨씬 비싸다.
+    """
+    kind = classify_frame_kind(own_ocr, pdf_page, ocr_available, allow_footage)
+    if kind == "footage" and classify_frame_kind(
+            raw_ocr, pdf_page, ocr_available, allow_footage=False) == "code":
+        return "code"
+    return kind
 
 
 # ── build/state.json ────────────────────────────────────────────────────

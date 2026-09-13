@@ -331,7 +331,9 @@ IMG_LINK_RE = re.compile(r"!\[[^\]]*\]\(([^)\s]+)\)")
 
 def check_frames(rep: Report, course: dict, ch: str, files: list[Path], manifest: dict):
     """캡처 프레임이 있는데 문서에 이미지가 하나도 없으면 시각 자료 누락 의심."""
-    frames = manifest.get("frames") or []
+    # footage = 화면 고유 텍스트가 없는 영상 장면(말하는 사람·b롤). 문서에 실을
+    # 시각 자료가 아니므로 "프레임은 있는데 이미지가 0개" 의 근거가 되지 못한다.
+    frames = [f for f in (manifest.get("frames") or []) if f.get("kind") != "footage"]
     policy = course["output"].get("frame_images", "diagrams")
     if not frames or policy == "none" or not files:
         return

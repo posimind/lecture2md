@@ -260,4 +260,10 @@ for ch in $CHAPTERS; do
   chapter_stages "$ch"
 done
 
-log "전처리 완료 — 이제 Claude Code 세션에서 /lecture2md:ingest ch1 부터 시작하세요"
+# 자료가 없는 강좌(콘텐츠 영상)에서 ingest 부터 시작하라고 안내하면 빈 세션을 돈다
+FIRST_CH="$(L2M chapters --ids | head -1)"
+if [[ "$(L2M materials --ch "$FIRST_CH" 2>/dev/null | tr -d '[:space:]')" == "[]" ]]; then
+  log "전처리 완료 — 부속 자료 없음(materials: []) → /lecture2md:make-notes $FIRST_CH 부터 시작하세요"
+else
+  log "전처리 완료 — 이제 Claude Code 세션에서 /lecture2md:ingest $FIRST_CH 부터 시작하세요"
+fi

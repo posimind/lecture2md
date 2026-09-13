@@ -41,6 +41,15 @@ else
   printf '  \033[1;31m✗\033[0m materials 매핑\n'
 fi
 TOTAL=$((TOTAL + 1))
+# run_batch 의 "대상 자료 없으면 건너뜀" 판정이 이 목록에 달려 있다 — 챕터 미배정
+# by_toc 슬라이드가 빠지면 자료가 있는 강좌에서 ingest 가 통째로 스킵된다.
+if uv run --quiet "$L2M" -C "$WS" materials --ch ch1 --role reference 2>/dev/null | grep -q 'ch1.pdf' \
+   && uv run --quiet "$L2M" -C "$WS" materials --ch ch1 --role fill 2>/dev/null | grep -q 'ch1.ipynb'; then
+  printf '  \033[1;32m✓\033[0m 챕터 필터가 by_toc 자료를 빠뜨리지 않음 (배치 스킵 판정의 근거)\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 챕터별 자료 목록 누락\n'
+fi
+TOTAL=$((TOTAL + 1))
 uv run --quiet "$L2M" -C "$WS" sections-sync ch1 --notes "$WS/build/ch1/notes.md" >/dev/null
 if grep -q '"slug": "overview"' "$WS/build/ch1/manifest.json"; then
   printf '  \033[1;32m✓\033[0m sections-sync 슬러그 고정 (t 매칭 재사용)\n'; PASS=$((PASS + 1))
@@ -648,6 +657,168 @@ if uv run --quiet "$ROOT/scripts/split_transcript.py" --workspace "$WS" >/dev/nu
   printf '  \033[1;32m✓\033[0m split 이 무시 구간 전사를 버림\n'; PASS=$((PASS + 1))
 else
   printf '  \033[1;31m✗\033[0m 무시 구간 전사가 챕터에 남음\n'
+fi
+
+echo "[28] 부속 자료 없는 콘텐츠 영상 (content_type: talk) — 마크 병합·프레임 트리아지"
+fresh talk
+python3 - "$WS" <<'EOF'
+import sys, json, pathlib
+ws = pathlib.Path(sys.argv[1])
+# 부속 자료가 없는 기술 콘텐츠 영상의 워크스페이스 — materials 없음, talk
+(ws / "course.yaml").write_text("""schema_version: 1
+title: "Fixture 콘텐츠 영상"
+language: ko
+videos:
+  - url: "https://youtu.be/FIXTURE0001"
+content_type: talk
+chapter_min_sec: 300
+materials: []
+""", encoding="utf-8")
+# 짧은 마크(120s·100s)와 긴 마크(780s·800s)가 섞인 챕터 — 콘텐츠 영상의 전형
+media = ws / "build" / "media"; media.mkdir(parents=True, exist_ok=True)
+(media / "info.json").write_text(json.dumps({"duration": 1800, "chapters": [
+    {"title": "여는 말", "start_time": 0},
+    {"title": "본론 1", "start_time": 120},
+    {"title": "짧은 전환", "start_time": 900},
+    {"title": "본론 2", "start_time": 1000},
+]}, ensure_ascii=False))
+EOF
+TOTAL=$((TOTAL + 1))
+if [[ "$(uv run --quiet "$L2M" -C "$WS" get verify.notes_ratio)" == "[0.4, 0.75]" ]]; then
+  printf '  \033[1;32m✓\033[0m talk 기본 notes_ratio = 0.4~0.75\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m talk 기본 notes_ratio 불일치\n'
+fi
+expect 0 "chapters 확정"                uv run --quiet "$ROOT/scripts/chapters.py" --workspace "$WS"
+TOTAL=$((TOTAL + 1))
+if python3 - "$WS" <<'EOF'
+import sys, json, pathlib
+ch = json.loads((pathlib.Path(sys.argv[1]) / "build" / "chapters.json").read_text())["chapters"]
+got = [(c["id"], c["t_start"], c["t_end"], c["title"], [m["title"] for m in c["marks"]]) for c in ch]
+# 첫 마크는 앞이 없어 뒤로, 가운데 짧은 마크는 앞으로 흡수. 제목은 더 긴 쪽이 남는다.
+sys.exit(0 if got == [
+    ("ch1", 0, 1000, "본론 1", ["여는 말", "본론 1", "짧은 전환"]),
+    ("ch2", 1000, 1800, "본론 2", ["본론 2"]),
+] else 1)
+EOF
+then
+  printf '  \033[1;32m✓\033[0m 짧은 마크 흡수 + 제목은 긴 쪽 + marks 보존\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 마크 병합 결과 불일치\n'; cat "$WS/build/chapters.json"
+fi
+
+# 프레임 트리아지: 워터마크(상시 표시) + 화면 자막(전사 중복) 을 걷어내면 남는 게 없는 프레임
+python3 - "$WS" <<'EOF'
+import sys, json, pathlib
+ws = pathlib.Path(sys.argv[1]); ch = ws / "build" / "ch1"
+(ch / "frames_ocr").mkdir(parents=True, exist_ok=True)
+frames = [{"file": f"frames/{i:04d}.jpg", "t": t} for i, t in enumerate([100,200,300,400,500,600], 1)]
+(ch / "frames.json").write_text(json.dumps(frames))
+WATERMARK = "채널구독과좋아요부탁드립니다"
+for i, f in enumerate(frames, 1):
+    sub = f"이 구간에서는 파이프라인의 동작 원리와 검증 절차 항목 {f['t']//10}번을 상세히 설명한다."
+    lines = [WATERMARK, sub]
+    if f["t"] == 600:   # 이 프레임만 화면 고유 정보(발표 자료)를 갖는다
+        lines.append("시스템 아키텍처: 수집기 → 정규화 → 색인 → 질의")
+    (ch / "frames_ocr" / f"{i:04d}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+EOF
+expect 0 "manifest 생성"                uv run --quiet "$ROOT/scripts/build_manifest.py" ch1 --workspace "$WS"
+TOTAL=$((TOTAL + 1))
+if python3 - "$WS" <<'EOF'
+import sys, json, pathlib, collections
+m = json.loads((pathlib.Path(sys.argv[1]) / "build" / "ch1" / "manifest.json").read_text())
+kinds = collections.Counter(f["kind"] for f in m["frames"])
+own = [f["t"] for f in m["frames"] if f["kind"] == "unknown"]
+sys.exit(0 if kinds == {"footage": 5, "unknown": 1} and own == [600]
+         and len(m["chapter_marks"]) == 3 else 1)
+EOF
+then
+  printf '  \033[1;32m✓\033[0m 워터마크·화면자막만인 프레임 → footage, 자료 화면만 unknown\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 프레임 트리아지 결과 불일치\n'
+  python3 -c "import json,sys;m=json.load(open('$WS/build/ch1/manifest.json'));print([(f['t'],f['kind']) for f in m['frames']], len(m['chapter_marks']))"
+fi
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "course.yaml"
+p.write_text(p.read_text() + "capture:\n  frame_triage: off\n")
+EOF
+expect 0 "frame_triage: off 로 재생성"  uv run --quiet "$ROOT/scripts/build_manifest.py" ch1 --workspace "$WS"
+TOTAL=$((TOTAL + 1))
+if ! grep -q '"kind": "footage"' "$WS/build/ch1/manifest.json"; then
+  printf '  \033[1;32m✓\033[0m off 면 footage 판정을 하지 않음 (탈출구)\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m off 인데 footage 가 남음\n'
+fi
+TOTAL=$((TOTAL + 1))
+# 영상 전체가 한 챕터가 되면 첫 마크 제목이 아니라 영상 제목을 쓴다
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "course.yaml"
+p.write_text(p.read_text().replace("chapter_min_sec: 300", "chapter_min_sec: 2000"))
+EOF
+uv run --quiet "$ROOT/scripts/chapters.py" --workspace "$WS" >/dev/null 2>&1
+if python3 - "$WS" <<'EOF'
+import sys, json, pathlib
+ch = json.loads((pathlib.Path(sys.argv[1]) / "build" / "chapters.json").read_text())["chapters"]
+sys.exit(0 if len(ch) == 1 and ch[0]["title"] == "Fixture 콘텐츠 영상"
+         and len(ch[0]["marks"]) == 4 else 1)
+EOF
+then
+  printf '  \033[1;32m✓\033[0m 전체가 한 챕터면 제목은 영상 제목, 마크 4개 보존\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 단일 챕터 제목/마크 불일치\n'; cat "$WS/build/chapters.json"
+fi
+
+echo "[29] 프레임 트리아지가 코드 강의를 망가뜨리지 않는다 (기존 경로 회귀)"
+fresh codeframes
+# 코드 강의의 두 전형: (A) 타이핑하며 코드가 쌓임 (B) 같은 코드 화면이 챕터의 대부분
+# 둘 다 앞선 코드 줄이 여러 프레임에 걸쳐 나타난다 — 이것을 워터마크로 오인하면
+# 코드 화면이 통째로 footage 로 버려진다.
+python3 - "$WS" <<'EOF'
+import sys, json, pathlib
+ch = pathlib.Path(sys.argv[1]) / "build" / "ch1"
+(ch / "frames_ocr").mkdir(parents=True, exist_ok=True)
+CHROME = ["Notebook ch1.ipynb", "Python 3 (ipykernel)"]
+CODE = ["def run_pipeline(stage):", "    cfg = load_config(stage)",
+        "    return execute(cfg, retries=3)", "result = run_pipeline('align')"]
+screens = [CODE[:1], CODE[:2], CODE[:3], CODE, CODE, CODE]   # A 누적 → B 고정
+frames = [{"file": f"frames/{i:04d}.jpg", "t": t}
+          for i, t in enumerate([100, 200, 300, 400, 500, 600], 1)]
+(ch / "frames.json").write_text(json.dumps(frames))
+for i, body in enumerate(screens, 1):
+    (ch / "frames_ocr" / f"{i:04d}.txt").write_text(
+        "\n".join(CHROME + body) + "\n", encoding="utf-8")
+EOF
+expect 0 "manifest 생성"                uv run --quiet "$ROOT/scripts/build_manifest.py" ch1 --workspace "$WS"
+TOTAL=$((TOTAL + 1))
+if python3 - "$WS" <<'EOF'
+import sys, json, pathlib
+m = json.loads((pathlib.Path(sys.argv[1]) / "build" / "ch1" / "manifest.json").read_text())
+kinds = [f["kind"] for f in m["frames"]]
+# 코드 화면은 하나도 footage 로 빠지지 않고, 코드 줄이 충분한 프레임은 code 로 남는다
+sys.exit(0 if "footage" not in kinds and kinds[-3:] == ["code"] * 3 else 1)
+EOF
+then
+  printf '  \033[1;32m✓\033[0m 반복되는 코드 줄을 워터마크로 오인하지 않음 (footage 0개)\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 코드 화면이 footage 로 버려짐\n'
+  python3 -c "import json;m=json.load(open('$WS/build/ch1/manifest.json'));print([(f['t'],f['kind']) for f in m['frames']])"
+fi
+TOTAL=$((TOTAL + 1))
+# 불변식 단위 검사: 트리아지로 고유 텍스트가 전부 사라져도 코드 화면은 code 다
+if python3 - <<EOF
+import sys
+sys.path.insert(0, "$ROOT/scripts/lib")
+from l2m import frame_kind
+raw = "def f(x):\n    return x + 1\nprint(f(2))\nclass A:\n    pass"
+sys.exit(0 if frame_kind(raw, "", None) == "code"
+         and frame_kind("워터마크", "", None) == "footage" else 1)
+EOF
+then
+  printf '  \033[1;32m✓\033[0m frame_kind 불변식: 코드 화면은 footage 로 내려가지 않음\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m frame_kind 불변식 위반\n'
 fi
 
 echo

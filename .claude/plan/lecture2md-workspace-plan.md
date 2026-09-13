@@ -95,6 +95,7 @@ sources/ 자료 ──▶ /ingest (정규화 md) ──────────�
   "schema": 1,
   "video": {"index": 1, "id": "VIDEO_ID", "t_start": 3600, "t_end": 7200},
   "transcript": {"path": "transcript.txt", "ts_unit": "sec", "source": "captions|whisper-turbo"},
+  "chapter_marks": [{"title": "...", "t": 0}],
   "frames": [
     {"file": "frames/0042.jpg", "t": 3721, "kind": "slide", "ocr": "frames_ocr/0042.txt", "pdf_page": 12},
     {"file": "frames/0043.jpg", "t": 3735, "kind": "code",  "ocr": "frames_ocr/0043.txt", "pdf_page": null}
@@ -172,11 +173,14 @@ transcript:
                                # 품질 게이트·챕터·분할·verify 가 없는 것으로 취급
 domain_glossary: [AUTOSAR, ara::com, SOME/IP, Adaptive Platform, Execution Management]
 chapters: auto                 # §7.2 의 3단계 폴백. 수동 지정 시 목록 기입
-content_type: code             # code | theory | mixed — make-notes 절차 분기
+chapter_min_sec: 0             # 이보다 짧은 챕터는 이웃에 흡수 (0 = 끔).
+                               # 흡수된 경계는 manifest chapter_marks 로 보존
+content_type: code             # code | theory | mixed | talk — make-notes 절차 분기
 capture:
   tool: crv                    # 폴백: alt/ (scenedetect + phash)
   min_gap_sec: 2               # 캡처 프레임 간 최소 간격
   dedup: phash                 # 유사 프레임 제거 방식
+  frame_triage: auto           # auto|off — 화면 고유 텍스트 없는 프레임을 footage 로
 
 # ── 자료 (role 로 처리 방식 선언) ───────────────────────────────────
 materials:

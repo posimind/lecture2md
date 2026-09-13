@@ -1,9 +1,10 @@
 ---
 name: lecture2md
 description: >-
-  YouTube 강의 영상과 부속 자료(pdf/ipynb/code/md)를 통합해 분할·네비게이션이
-  적용된 markdown 강의 문서를 만들 때의 공통 규칙·계약. /lecture2md:* 커맨드
-  실행 시, 또는 강의 영상 문서화·강의 노트 생성·자막 기반 정리 작업 시 사용.
+  YouTube 영상(강의·기술 해설·발표·인터뷰)과 부속 자료(pdf/ipynb/code/md)를
+  통합해 분할·네비게이션이 적용된 markdown 문서를 만들 때의 공통 규칙·계약.
+  /lecture2md:* 커맨드 실행 시, 또는 강의 영상 문서화·강의 노트 생성·기술
+  콘텐츠 영상 분석/정리·자막 기반 정리 작업 시 사용.
 ---
 
 # lecture2md — 공통 규칙과 계약
@@ -30,7 +31,8 @@ description: >-
 |---|---|
 | `video` | `{index, id, t_start, t_end}` — 챕터의 영상 구간(절대 초) |
 | `transcript` | `{path, ts_unit: "sec", source: captions\|whisper-turbo}` |
-| `frames[]` | `{file, t, kind, ocr, pdf, pdf_page}` — pdf_page 는 정렬 결과. `kind` 는 결정론 1차 분류(`slide`=pdf 정렬됨 · `code`=OCR 코드 토큰 · `unknown`=열람 후보) — 이미지 채택의 확정 판단은 열람으로 |
+| `chapter_marks[]` | `{title, t}` — 이 챕터에 흡수된 원래 챕터 경계 (`chapter_min_sec`). 문서 안 H2 골격의 1순위 근거 |
+| `frames[]` | `{file, t, kind, ocr, pdf, pdf_page}` — pdf_page 는 정렬 결과. `kind` 는 결정론 1차 분류(`slide`=pdf 정렬됨 · `code`=OCR 코드 토큰 · `footage`=화면 고유 텍스트 없음 · `unknown`=열람 후보) — 이미지 채택의 확정 판단은 열람으로 |
 | `slide_timeline[]` | `{pdf, page, t_first, t_last, score}` — 페이지↔시간 조인 |
 | `unaligned` | 정렬 실패 프레임·미등장 페이지 — **삽입 금지, 사용자 확인 대상** |
 | `sections[]` | `{slug, title, t}` — **고정 슬러그** (§슬러그) |
@@ -72,8 +74,19 @@ NFC 정규화 강제.
   notes_ratio 하한보다 우선한다 — 분량을 채우려 지어내는 것이 최악의 실패다.
   전사 품질은 `transcript_qa.py chN` 으로 기계 판정한다 (exit 2 = 생성 금지).
 - **요약 금지, 상세 서술**: notes_ratio (notes 글자수/transcript 글자수)
-  0.5~0.7. 하한 미달은 요약으로의 퇴화.
+  0.5~0.7 (talk 은 0.4~0.75 — 대본 있는 콘텐츠 영상은 전사가 이미 조밀하다).
+  하한 미달은 요약으로의 퇴화. 정본은 course.yaml `verify.notes_ratio`.
 - 충돌 우선순위: 영상 실연 화면 > 부속 자료 원문 > 음성 설명.
+- **발언 주체를 뭉개지 말 것**: 원 출처가 발표한 사실 / 화자의 해석·추측 /
+  문서 작성자의 추론은 서로 다른 것이다. 셋이 한 문단에 섞이면 문서는 출처로서의
+  가치를 잃는다. 화자가 확정으로 말하지 않은 것에 확정 어미를 붙이지 말 것
+  (절차는 `references/talk.md`, 강의에서는 "🎙 구술 보충" 이 같은 역할).
+- **용어 표기의 정본은 course.yaml `domain_glossary`** 다. 전사는 고유명사에서
+  자주 틀리고 같은 대상을 두 가지로 적는다 — 문서에서는 정본 표기로 통일하고
+  무엇을 통일했는지 밝힌다. 전사(근거)를 고쳐 쓰는 것이 아니다.
+- **`kind: footage` 프레임은 열지 않는다** — 상시 표시 텍스트(워터마크·UI)와
+  화면 자막을 걷어내고 나면 화면 고유 텍스트가 남지 않는 프레임, 즉 말하는
+  사람·b롤이다. 열람 후보는 `unknown` 이다. (판정이 과하면 `capture.frame_triage: off`)
 - 코드 화면은 이미지가 아니라 **전사된 코드 블록**으로 (검색성·용량).
   코드의 정본은 `ingested/` 의 자료 원문이다 — 완성본 노트북이든
   `/fill-materials` 가 영상 근거로 채운 빈칸 실습이든 동등한 정본이며,
@@ -125,6 +138,10 @@ NFC 정규화 강제.
 
 - **기본은 `split: chapter` — 챕터당 1파일.** 섹션마다 파일을 쪼개면 독자는
   한 챕터를 읽는 데 링크를 계속 오가야 하고, 검색·앵커 참조도 흩어진다.
+- **챕터는 문서 단위지 주제 마크 단위가 아니다.** 강의 챕터는 수십 분이지만
+  콘텐츠 영상의 YouTube 챕터 마크는 30초~몇 분이라 그대로 쪼개면 문장 몇 줄짜리
+  문서가 생긴다. `chapter_min_sec` 미만 챕터는 전처리가 이웃에 흡수하고, 흡수된
+  경계는 manifest `chapter_marks` 로 남아 문서 안 H2 골격이 된다.
 - 파일을 나누는 유일한 기준은 **크기**다: `output.max_chars_per_file`
   (기본 60,000자)을 넘을 때만 가장 가까운 H2 경계에서 추가 분할한다.
 - `split: section` 은 사용자가 명시적으로 요구할 때만 쓴다.
@@ -142,4 +159,5 @@ index.md 헤더에 재배포 금지 고지. 이 계약은 verify_checks.py 가 �
 - `references/ingest-formats.md` — /ingest 의 kind 별 변환 규칙
 - `references/code.md` — content_type: code 노트 생성 절차
 - `references/theory.md` — content_type: theory 노트 생성 절차
+- `references/talk.md` — content_type: talk 노트 생성 절차 (부속 자료 없는 기술 콘텐츠 영상)
 - `references/mixed.md` — content_type: mixed 판별·적용

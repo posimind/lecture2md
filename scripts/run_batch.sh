@@ -65,6 +65,17 @@ for n in $(seq "$FROM" "$TO"); do
       log "$ch/$cmd: 완료 기록 있음 → 스킵"
       continue
     fi
+    # 대상 자료가 아예 없는 단계는 세션을 띄우지 않는다 — materials: [] 인 강좌
+    # (부속 자료 없는 콘텐츠 영상)에서 챕터마다 빈 ingest/fill-materials 세션이
+    # 두 번씩 돌던 낭비. state 에 기록하지는 않는다 — 나중에 자료를 넣으면 돈다.
+    case "$cmd" in
+      ingest|fill-materials)
+        role=reference; [[ "$cmd" == "fill-materials" ]] && role=fill
+        if [[ "$(L2M materials --ch "$ch" --role "$role" 2>/dev/null | tr -d '[:space:]')" == "[]" ]]; then
+          log "$ch/$cmd: $role 자료 없음 → 건너뜀"
+          continue
+        fi ;;
+    esac
     model="$(L2M model "$cmd")"
     log "$ch/$cmd 실행 (model=$model)"
     # --permission-mode auto: acceptEdits 는 파일 편집만 승인해 커맨드가 읽는

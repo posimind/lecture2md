@@ -29,7 +29,14 @@ transcript:
 domain_glossary: []            # 도메인 용어 표기 고정 (예: [AUTOSAR, ara::com])
 chapters: auto                 # auto: ①YouTube챕터 ②pdf목차 ③LLM제안+사용자확정
                                # 수동: [{title: "...", t_start: 0}, ...]
-content_type: mixed            # code | theory | mixed — make-notes 절차 분기
+chapter_min_sec: 0             # 이보다 짧은 챕터는 이웃에 흡수 (0 = 끔).
+                               # 강의 챕터는 수십 분이라 보통 0 이지만, 콘텐츠 영상의
+                               # YouTube 챕터 마크는 30초~몇 분이라 그대로 두면 문장
+                               # 몇 줄짜리 문서가 생긴다. 흡수된 경계는 manifest
+                               # chapter_marks 로 남아 문서 안 H2 골격이 된다.
+content_type: mixed            # code | theory | mixed | talk — make-notes 절차 분기
+                               # talk: 부속 자료 없이 화자의 진행만으로 굴러가는
+                               # 기술 콘텐츠 (해설·분석·발표·리뷰·인터뷰)
 capture:
   tool: crv                    # 미설치/실패 시 alt(scenedetect+phash) 자동 폴백
   min_gap_sec: 2               # 캡처 프레임 간 최소 간격
@@ -38,6 +45,13 @@ capture:
                                # 타이핑 화면은 장면 전환이 없어 scenedetect 만으로는
                                # 코드 근거가 수십 분씩 빈다. 중복은 OCR 텍스트로 거른다.
   # ocr_dedup_ratio: 0.97      # 직전 프레임과 OCR 유사도가 이 이상이면 dup_of
+  # frame_triage: auto         # auto: 상시 표시 텍스트(워터마크·UI)와 화면 자막을
+                               #   걷어낸 뒤 화면 고유 텍스트가 없는 프레임을
+                               #   kind: footage 로 내려 열람 대상에서 뺀다.
+                               #   (말하는 사람·b롤이 프레임의 절반을 넘는 영상에서
+                               #   make-notes 의 프레임 열람 비용을 줄인다)
+                               # off: 판정하지 않음 — 라벨이 거의 없는 다이어그램까지
+                               #   footage 로 걸러질 때의 탈출구
 align:
   threshold: 0.55              # 슬라이드↔프레임 정렬 유사도 임계치
 
@@ -100,5 +114,8 @@ models:
 # model_aliases: {high: opus, low: sonnet}   # 필요 시 실제 모델명으로 재정의
 
 verify:
-  notes_ratio: [0.5, 0.7]      # notes 글자수 / transcript 글자수 허용 범위
+  # notes_ratio: [0.5, 0.7]    # notes 글자수 / transcript 글자수 허용 범위.
+                               # 생략하면 content_type 기본값 — talk 0.4~0.75,
+                               # 그 외 0.5~0.7 (대본 있는 콘텐츠 영상은 전사가 조밀해
+                               # 강의와 같은 하한을 요구하면 전사 재작성이 된다)
   coverage_bucket_min: 5       # 10분 버킷 기준 최소 커버 버킷 수

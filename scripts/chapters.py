@@ -33,6 +33,7 @@ from l2m import (  # noqa: E402
     find_workspace,
     ignore_ranges,
     load_course,
+    merge_short_chapters,
     resolve_materials,
 )
 
@@ -45,7 +46,7 @@ def load_info(build: Path) -> dict:
 
 
 def finalize(build: Path, source: str, chapters: list[dict], duration: int,
-             ranges: list | None = None) -> None:
+             ranges: list | None = None, min_sec: int = 0, title: str = "") -> None:
     ranges = ranges or []
     chapters = sorted(chapters, key=lambda c: c["t_start"])
     for i, ch in enumerate(chapters):
@@ -69,6 +70,18 @@ def finalize(build: Path, source: str, chapters: list[dict], duration: int,
         die("모든 챕터가 무시 구간에 들어갑니다 — transcript.ignore_ranges 를 확인하세요")
     chapters = kept
 
+    # 짧은 챕터 흡수 — 흡수된 경계는 marks 로 남아 문서 안의 H2 골격이 된다.
+    merged = merge_short_chapters(chapters, min_sec)
+    if len(merged) < len(chapters):
+        print(f"{min_sec}초 미만 챕터 흡수 (chapter_min_sec): "
+              f"{len(chapters)}개 → {len(merged)}개 — 경계는 marks 로 보존")
+    chapters = merged
+    # 마크 여러 개가 한 챕터로 합쳐졌으면 그 문서는 곧 영상이다 — 남은 마크 제목
+    # 하나보다 영상 제목이 맞다. 사용자가 직접 챕터 하나로 선언한 경우(마크 1개)는
+    # 그 제목이 의도이므로 건드리지 않는다.
+    if len(chapters) == 1 and title and len(chapters[0]["marks"]) > 1:
+        chapters[0]["title"] = title
+
     for i, ch in enumerate(chapters):
         ch["id"] = f"ch{i + 1}"
     out = {"source": source, "confirmed": True, "chapters": chapters}
@@ -77,7 +90,9 @@ def finalize(build: Path, source: str, chapters: list[dict], duration: int,
     )
     print(f"챕터 확정 ({source}): {len(chapters)}개 → {build / 'chapters.json'}")
     for ch in chapters:
-        print(f"  {ch['id']:>5}  [{ch['t_start']:>6}s ~ {ch['t_end']:>6}s]  {ch['title']}")
+        n = len(ch.get("marks") or [])
+        extra = f"  (마크 {n}개)" if n > 1 else ""
+        print(f"  {ch['id']:>5}  [{ch['t_start']:>6}s ~ {ch['t_end']:>6}s]  {ch['title']}{extra}")
 
 
 def from_manual(course: dict, duration: int) -> list[dict] | None:
@@ -165,6 +180,8 @@ def main():
     info = load_info(build)
     duration = int(info.get("duration") or 0)
     ranges = ignore_ranges(course)
+    min_sec = course["chapter_min_sec"]
+    title = course.get("title") or info.get("title") or ""
 
     if args.confirm:
         if not proposed_path.exists():
@@ -173,19 +190,20 @@ def main():
         bad = [c for c in prop["chapters"] if c.get("t_start") is None]
         if bad:
             die(f"t_start 가 비어 있는 챕터 {len(bad)}개 — 제안 파일을 편집해 채우세요")
-        finalize(build, prop["source"] + "+confirmed", prop["chapters"], duration, ranges)
+        finalize(build, prop["source"] + "+confirmed", prop["chapters"], duration, ranges,
+                 min_sec, title)
         return
 
     # 1) 수동 지정 최우선
     manual = from_manual(course, duration)
     if manual:
-        finalize(build, "manual", manual, duration, ranges)
+        finalize(build, "manual", manual, duration, ranges, min_sec, title)
         return
 
     # 2) YouTube 챕터 메타데이터 → 그대로 사용
     yt = from_youtube(info)
     if yt:
-        finalize(build, "youtube", yt, duration, ranges)
+        finalize(build, "youtube", yt, duration, ranges, min_sec, title)
         return
 
     # 3) pdf 목차 + 전사 매칭 → 제안 (자동 확정 금지)
@@ -214,7 +232,9 @@ def main():
  "chapters": [{{"title": "<주제>", "t_start": <정수 초>}}]}}
 ```
 
-규칙: t_start 는 오름차순, 첫 챕터는 t_start=0, 챕터당 30~90분 권장.
+규칙: t_start 는 오름차순, 첫 챕터는 t_start=0.
+챕터 하나 = 문서 하나다 — 그 구간만으로 읽을 만한 문서가 되는 크기로 나눈다
+(장시간 강의는 30~90분, 30분 안팎의 콘텐츠 영상은 나누지 말고 1개).
 작성 후 사용자는 검토를 거쳐 `preprocess.sh chapters --confirm` 으로 확정한다.
 """,
         encoding="utf-8",
