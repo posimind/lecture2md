@@ -821,6 +821,39 @@ else
   printf '  \033[1;31m✗\033[0m frame_kind 불변식 위반\n'
 fi
 
+echo "[30] notes_ratio 는 마크업을 세지 않는다 (근거 표기가 분량 상한을 밀어 올리지 않게)"
+fresh markup
+# 기준 fixture 본문은 그대로 두고, 스킬이 요구하는 마크업(출처 주석·▶ 링크·이미지 줄)만
+# 전사 글자수의 30% 가량 덧붙인다. 전체 글자로 세면 상한(0.7)을 넘어 REVIEW 가 되고,
+# make-notes 는 그걸 맞추려 본문을 깎게 된다 — 실측 사고의 재현.
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "build" / "ch1" / "notes.md"
+extra = []
+for t in range(0, 1800, 45):
+    extra.append(f"<!-- src: frame v=1 t={t} -->")
+    extra.append(f"[▶ {t//60}:{t%60:02d}](https://youtu.be/FIXTURE0001?t={t})")
+    extra.append(f"![](assets/frames/ch1/t{t}.jpg)")
+p.write_text(p.read_text() + "\n" + "\n".join(extra) + "\n")
+EOF
+TOTAL=$((TOTAL + 1))
+if python3 - "$ROOT" "$WS" <<'EOF'
+import sys, json, subprocess
+out = subprocess.run(["uv", "run", "--quiet", f"{sys.argv[1]}/scripts/lib/l2m.py", "-C", sys.argv[2],
+                      "notes-ratio", "ch1"], capture_output=True, text=True).stdout
+r = json.loads(out)
+total = r["notes_chars"] / r["transcript_chars"]
+# 전체로 세면 상한 초과, 본문으로 세면 범위 안
+sys.exit(0 if total > 0.7 and r["verdict"] == "ok" and r["markup_chars"] > 0 else 1)
+EOF
+then
+  printf '  \033[1;32m✓\033[0m notes-ratio: 마크업 제외 본문 기준 (전체 기준이면 상한 초과였을 노트가 ok)\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m notes-ratio 가 마크업을 세고 있음\n'
+  uv run --quiet "$L2M" -C "$WS" notes-ratio ch1
+fi
+expect 0 "verify 도 같은 측정 — 마크업만 늘린 노트는 PASS" uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+
 echo
 echo "결과: $PASS/$TOTAL 통과"
 [[ "$PASS" == "$TOTAL" ]] || exit 1

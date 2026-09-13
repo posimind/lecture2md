@@ -202,7 +202,7 @@ build/
 |---|---|---|
 | ingest | `build/ch1/ingested/*.md` (출처 주석 포함) | 미배정 자료 보고 여부 |
 | fill-materials | `build/ch1/practice_filled.ipynb` + `ingested/notebook-*.md` | 영상 근거 주석, 정규화 md 생성 여부 |
-| make-notes | `build/ch1/notes.md` + manifest `sections` 슬러그 고정 | notes_ratio 0.5~0.7, 프레임 이미지 채택 목록 |
+| make-notes | `build/ch1/notes.md` + manifest `sections` 슬러그 고정 | `l2m.py notes-ratio ch1` 범위(강의 0.5~0.7 · talk 0.4~0.75), 프레임 이미지 채택 목록 |
 | merge | `docs/ch1-*.md`, `docs/index.md`, `docs/assets/` | 챕터당 1파일 여부·네비게이션 링크·하드 랩 없음 |
 | verify | `build/logs/verify-ch1.json`, `review-ch1.md` | **exit 0 PASS / 1 REVIEW / 2 FAIL** |
 
@@ -265,7 +265,7 @@ bash /path/to/lecture2md/scripts/run_batch.sh ch2 ch7        # [--yes: 프롬프
 | 앵커형식 | 앵커 문법, 시간 단조성, ▶ 링크 ID·t 일치 | FAIL/REVIEW |
 | provenance | 통합 블록의 출처 주석, ingested 반영 여부 | REVIEW |
 | 전사품질 | 밀도·고유율·반복 점유율 (whisper 환각 검출) | FAIL |
-| 분량·커버리지 | notes_ratio 범위, 10분 버킷 커버리지 | REVIEW |
+| 분량·커버리지 | notes_ratio 범위(마크업 제외 본문 기준), 10분 버킷 커버리지 | REVIEW |
 | 프레임활용 | 프레임이 있는데 문서 이미지 0개 | REVIEW |
 | 시크릿 | 토큰·키 패턴 유출 스캔 | FAIL |
 | 실습완성 | fill 자료(선언 또는 빈칸 검출)의 완성본 존재·잔여 빈칸 0·구문 오류 0·docs 본문 통합 | FAIL |

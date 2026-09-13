@@ -28,6 +28,7 @@
   l2m.py state mark  <scope> <stage> --in FP   # 단계 완료 기록
   l2m.py snapshot-sources [--check]      # sources/ 해시 스냅샷 생성/대조
   l2m.py sections-sync <chN> [--notes P] # notes.md 헤더 → manifest sections 동기화
+  l2m.py notes-ratio <chN>                # 노트 분량 (마크업 제외 본문 / 전사) — 측정 정본
   l2m.py slugify <text>
 """
 from __future__ import annotations
@@ -977,6 +978,52 @@ def merge_short_chapters(chapters: list[dict], min_sec: int) -> list[dict]:
     return out
 
 
+# ── 노트 분량 (verify_checks.py · l2m.py notes-ratio 공용) ───────────────
+#
+# notes_ratio 는 "본문이 요약으로 퇴화하지 않았는가" 의 신호다. 스킬이 요구하는
+# 마크업(기계 앵커·▶ 링크·출처 주석·이미지 줄·표 구분선)까지 글자로 세면, 근거를
+# 성실히 단 노트일수록 상한에 먼저 닿는다. 실측 20분 영상: 마크업이 노트의 21%라
+# 본문 비율은 0.60 인데 전체 비율은 0.75 로 찍혔고, make-notes 가 이를 맞추려
+# 본문을 1~9자씩 깎는 Edit 를 30여 번 반복해 비용 대부분을 썼다.
+
+_MARKUP_PATTERNS = [
+    (re.compile(r"<!--.*?-->", re.S), ""),                        # 앵커·출처 주석
+    (re.compile(r"^<a id=\"[^\"]*\"></a>\s*$", re.M), ""),          # merge 가 넣는 앵커
+    (re.compile(r"^\[▶[^\]]*\]\([^)]*\)\s*$", re.M), ""),          # ▶ 링크 줄
+    (re.compile(r"\[▶[^\]]*\]\([^)]*\)"), ""),                      # 문장 속 ▶ 링크
+    (re.compile(r"!\[([^\]]*)\]\([^)]*\)"), r"\1"),                 # 이미지 → 캡션만
+    (re.compile(r"^\|[\s:|-]+\|\s*$", re.M), ""),                    # 표 구분선
+]
+
+
+def notes_prose(text: str) -> str:
+    """노트에서 마크업을 걷어낸 본문 (이미지 캡션·표 내용은 남긴다)."""
+    for pat, rep in _MARKUP_PATTERNS:
+        text = pat.sub(rep, text)
+    return text
+
+
+def notes_ratio(course: dict, ch: str) -> dict | None:
+    build = Path(course["paths"]["build"]) / ch
+    tp, np_ = build / "transcript.txt", build / "notes.md"
+    if not (tp.exists() and np_.exists()):
+        return None
+    transcript = re.sub(r"^\[\d+\] ", "", tp.read_text(encoding="utf-8"), flags=re.M)
+    notes = np_.read_text(encoding="utf-8")
+    prose = notes_prose(notes)
+    lo, hi = course["verify"]["notes_ratio"]
+    ratio = len(prose) / max(len(transcript), 1)
+    return {
+        "ratio": round(ratio, 3),
+        "band": [lo, hi],
+        "verdict": "low" if ratio < lo else "high" if ratio > hi else "ok",
+        "prose_chars": len(prose),
+        "notes_chars": len(notes),
+        "markup_chars": len(notes) - len(prose),
+        "transcript_chars": len(transcript),
+    }
+
+
 # ── 전사 파싱 / 품질 지표 (transcript_qa.py · verify_checks.py 공용) ────
 
 TRANSCRIPT_LINE_RE = re.compile(r"\[(\d+)\] (.*)")
@@ -1697,6 +1744,9 @@ def main(argv=None):
     p.add_argument("ch")
     p.add_argument("--notes")
 
+    p = sub.add_parser("notes-ratio", help="notes 본문(마크업 제외) / transcript 글자수 — make-notes 분량 측정의 정본")
+    p.add_argument("ch")
+
     p = sub.add_parser("slugify")
     p.add_argument("text")
 
@@ -1874,6 +1924,11 @@ def main(argv=None):
             json.dumps(current, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
         emit({"snapshot": str(snap_path), "files": len(current)})
+    elif args.cmd == "notes-ratio":
+        res = notes_ratio(course, args.ch)
+        if res is None:
+            die(f"{args.ch}: notes.md 또는 transcript.txt 없음", 1)
+        emit(res)
     elif args.cmd == "sections-sync":
         try:
             emit(sections_sync(ws, course, args.ch, Path(args.notes) if args.notes else None))

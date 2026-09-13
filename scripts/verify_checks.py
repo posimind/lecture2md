@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from l2m import (  # noqa: E402
+    notes_ratio,
     ANCHOR_RE,
     DEVIATION_RE,
     HEADER_ANCHOR_RE,
@@ -94,10 +95,6 @@ class Report:
     def exit_code(self) -> int:
         levels = {i["level"] for i in self.items}
         return 2 if "FAIL" in levels else (1 if "REVIEW" in levels else 0)
-
-
-def strip_ts(transcript: str) -> str:
-    return re.sub(r"^\[\d+\] ", "", transcript, flags=re.MULTILINE)
 
 
 def ch_doc_files(course: dict, ch: str) -> list[Path]:
@@ -285,17 +282,14 @@ def check_transcript(rep: Report, course: dict, ch: str, manifest: dict):
 # ── 검사 6: 분량 / 커버리지 ─────────────────────────────────────────────
 
 def check_volume(rep: Report, course: dict, ch: str, manifest: dict, header_ts: list[int]):
-    build = Path(course["paths"]["build"])
     lo, hi = course["verify"]["notes_ratio"]
     bucket_min = course["verify"]["coverage_bucket_min"]
 
-    transcript_path = build / ch / "transcript.txt"
-    notes_path = build / ch / "notes.md"
-    if transcript_path.exists() and notes_path.exists():
-        t_chars = len(strip_ts(transcript_path.read_text(encoding="utf-8")))
-        n_chars = len(notes_path.read_text(encoding="utf-8"))
-        ratio = n_chars / max(t_chars, 1)
-        rep.info("분량", f"notes_ratio = {ratio:.2f} (기준 {lo}~{hi})")
+    nr = notes_ratio(course, ch)   # 마크업(앵커·링크·출처 주석·이미지 줄) 제외 본문 기준
+    if nr is not None:
+        ratio = nr["ratio"]
+        rep.info("분량", f"notes_ratio = {ratio:.2f} (기준 {lo}~{hi}, 본문 기준 — "
+                         f"마크업 {nr['markup_chars']}자 제외)")
         if ratio < lo:
             rep.review("분량", f"notes_ratio {ratio:.2f} < {lo} — 요약으로 퇴화 의심")
         elif ratio > hi:
