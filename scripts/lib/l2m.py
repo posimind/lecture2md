@@ -29,7 +29,8 @@
   l2m.py snapshot-sources [--check]      # sources/ 해시 스냅샷 생성/대조
   l2m.py sections-sync <chN> [--notes P] # notes.md 헤더 → manifest sections 동기화
   l2m.py notes-ratio <chN>                # 노트 분량 (마크업 제외 본문 / 전사) — 측정 정본
-  l2m.py slugify <text>
+  l2m.py anchors <md...>                 # 헤더 목록 + GFM 자동 앵커 id + 섹션 시간 (index·링크 작성용)
+  l2m.py slugify [--gfm] <text>          # 파일명·manifest 고정 슬러그 / --gfm: 헤더 앵커
 """
 from __future__ import annotations
 
@@ -44,10 +45,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 SCHEMA_VERSION = 1
+# 레거시 기계 앵커 주석 — 이제 docs/ 에는 쓰지 않는다(§렌더링 안전 마크다운). 노트북 셀의
+# fill-materials 근거 표식(`# <!-- v=1 t=… --> 강사 구현 [화면]`)은 코드 주석이라 그대로다.
 ANCHOR_RE = re.compile(r"<!--\s*v=(\d+)\s+t=(\d+)\s*-->")
-HEADER_ANCHOR_RE = re.compile(
-    r"^(#{2,3})\s+(.+?)\s*<!--\s*v=(\d+)\s+t=(\d+)\s*-->\s*$"
-)
 DEFAULT_MODEL_ALIASES = {"high": "opus", "low": "sonnet"}
 SLUG_TOLERANCE_SEC = 5
 
@@ -184,6 +184,12 @@ def load_course(ws: Path) -> dict:
     ver.setdefault("notes_ratio", [0.4, 0.75] if data["content_type"] == "talk"
                    else [0.5, 0.7])
     ver.setdefault("coverage_bucket_min", 5)
+    # docs 에 허용할 원시 HTML 태그 (기본 없음). HTML 을 끈 뷰어에서는 허용한 태그도
+    # 글자로 보인다 — 그 뷰어를 쓰지 않는 강좌만 `[details, summary]` 처럼 연다.
+    tags = ver.get("allow_html_tags") or []
+    if not isinstance(tags, list) or any(not isinstance(x, str) for x in tags):
+        raise CourseError("verify.allow_html_tags: 태그 이름 목록이어야 합니다")
+    ver["allow_html_tags"] = sorted({x.strip().lower() for x in tags if x.strip()})
     # 전사 품질 임계치 (whisper 반복 루프·침묵 환각 검출)
     ver.setdefault("transcript_min_chars_per_min", 60)
     ver.setdefault("transcript_min_uniqueness", 0.5)
@@ -987,8 +993,9 @@ def merge_short_chapters(chapters: list[dict], min_sec: int) -> list[dict]:
 # 본문을 1~9자씩 깎는 Edit 를 30여 번 반복해 비용 대부분을 썼다.
 
 _MARKUP_PATTERNS = [
-    (re.compile(r"<!--.*?-->", re.S), ""),                        # 앵커·출처 주석
-    (re.compile(r"^<a id=\"[^\"]*\"></a>\s*$", re.M), ""),          # merge 가 넣는 앵커
+    (re.compile(r"^\[//\]: # .*$", re.M), ""),                     # 숨김 주석 (출처·앵커)
+    (re.compile(r"<!--.*?-->", re.S), ""),                        # 레거시 앵커·출처 주석
+    (re.compile(r"^<a id=\"[^\"]*\"></a>\s*$", re.M), ""),          # 레거시 merge 앵커
     (re.compile(r"^\[▶[^\]]*\]\([^)]*\)\s*$", re.M), ""),          # ▶ 링크 줄
     (re.compile(r"\[▶[^\]]*\]\([^)]*\)"), ""),                      # 문장 속 ▶ 링크
     (re.compile(r"!\[([^\]]*)\]\([^)]*\)"), r"\1"),                 # 이미지 → 캡션만
@@ -1625,15 +1632,353 @@ def slugify(text: str) -> str:
     return t or "section"
 
 
+# ── 렌더링 안전 마크다운: 숨김 주석 · 헤더 앵커 · 원시 HTML ──────────────
+#
+# docs/ 는 HTML 을 허용하지 않는 뷰어(markdown-it `html: False` 등)에서도 읽힌다.
+# 그런 뷰어에서 `<a id="…"></a>` · `<!-- v=1 t=0 -->` 는 `&lt;a id=…&gt;` 처럼
+# 글자 그대로 보인다(헤더 안에서도). 그래서 docs/ 에는 원시 HTML 을 두지 않는다:
+#   - 섹션 시간 = 헤더 바로 아래 ▶ 링크 `[▶ 0:06:07](https://youtu.be/ID?t=367)`.
+#     v(강좌 영상 번호)는 링크의 영상 ID 를 course.yaml videos 에 대조해 얻는다.
+#     ▶ 링크만으로 부족할 때만 헤더 아래 줄에 `[//]: # (v=1 t=367)`.
+#   - 문서 안·문서 간 링크 = 렌더러가 헤더 텍스트로 만드는 자동 앵커(GFM,
+#     github-slugger 규칙). `<a id>` 를 넣지 않는다.
+#   - 출처·메모 = 빈 줄로 분리된 독립 줄 `[//]: # (src: …)`. 링크 참조 정의라
+#     HTML 허용·비허용 두 모드 모두 렌더링되지 않는다.
+
+# ▶ 독자용 타임스탬프 링크 (youtu.be / youtube.com/watch)
+PLAY_LINK_RE = re.compile(
+    r"\[▶[^\]]*\]\((?:https?://)?(?:youtu\.be/(?P<id1>[\w-]+)\?t=(?P<t1>\d+)"
+    r"|(?:www\.)?youtube\.com/watch\?v=(?P<id2>[\w-]+)&t=(?P<t2>\d+)s?)\)"
+)
+PLAY_ANY_RE = re.compile(r"\[▶[^\]]*\]\(([^)\s]*)\)")
+_YT_ID_RE = re.compile(
+    r"(?:youtu\.be/|youtube\.com/(?:watch\?(?:[^#\s]*&)?v=|live/|shorts/|embed/))([\w-]{6,})")
+
+# 숨김 주석 = 링크 참조 정의 `[//]: # (본문)`. CommonMark 의 title 규칙을 그대로
+# 따른다: (…) 안에는 이스케이프하지 않은 괄호가 올 수 없고, "…" 안에는 `"` 가,
+# '…' 안에는 `'` 가 올 수 없다. 규칙을 어기면 정의가 아니라 문단이 되어 렌더링에
+# 그대로 노출된다 — verify `숨김주석` 이 잡는다.
+HIDDEN_NOTE_RE = re.compile(
+    r"^\[//\]: # (?:\((?P<p>(?:[^()\\\n]|\\.)*)\)"
+    r"|\"(?P<d>(?:[^\"\\\n]|\\.)*)\""
+    r"|'(?P<s>(?:[^'\\\n]|\\.)*)')[ \t]*$")
+HIDDEN_NOTE_HINT_RE = re.compile(r"\[//\]:")
+ANCHOR_NOTE_RE = re.compile(r"^v=(\d+)\s+t=(\d+)$")
+LEGACY_SRC_RE = re.compile(r"<!--\s*src:\s*([^>]+?)\s*-->")
+_ESCAPABLE = r"!\"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~"
+_UNESCAPE_RE = re.compile(r"\\([" + _ESCAPABLE + r"])")
+
+
+def hidden_note(body: str) -> str:
+    """본문 → 숨김 주석 한 줄. 괄호가 있으면 큰따옴표 title 로 감싼다.
+
+    `[//]: # (…)` 의 title 은 괄호를 품을 수 없다 — `(src: web URL (2026-11-28 확인))`
+    은 정의가 깨져 문단으로 노출된다. 괄호를 지우면 근거 내용이 바뀌므로, 괄호가
+    있으면 `[//]: # "…"` 로 쓰고 그 안의 `\\` · `"` 만 이스케이프한다.
+    """
+    body = " ".join(body.split())
+    if "(" not in body and ")" not in body:
+        return f"[//]: # ({body.replace(chr(92), chr(92) * 2)})"
+    esc = body.replace("\\", "\\\\").replace('"', '\\"')
+    return f'[//]: # "{esc}"'
+
+
+def parse_hidden_note(line: str) -> str | None:
+    """숨김 주석 줄이면 (이스케이프를 푼) 본문, 아니면 None."""
+    m = HIDDEN_NOTE_RE.match(line)
+    if not m:
+        return None
+    raw = next(g for g in (m.group("p"), m.group("d"), m.group("s")) if g is not None)
+    return _UNESCAPE_RE.sub(r"\1", raw).strip()
+
+
+def src_notes(text: str) -> list[str]:
+    """출처 표지 본문 목록 — `[//]: # (src: …)` 와 레거시 `<!-- src: … -->` 모두."""
+    out = [m.group(1).strip() for m in LEGACY_SRC_RE.finditer(text)]
+    for ln in text.splitlines():
+        body = parse_hidden_note(ln)
+        if body and body.startswith("src:"):
+            out.append(body[4:].strip())
+    return out
+
+
+def youtube_id(url: str | None) -> str | None:
+    m = _YT_ID_RE.search(url or "")
+    return m.group(1) if m else None
+
+
+def video_ids(course: dict, manifests: list[dict] | None = None) -> dict[int, str]:
+    """강좌 영상 번호 v(1-기반) → 영상 ID. course.yaml videos 가 정본, 못 읽으면 manifest."""
+    out = {i: vid for i, v in enumerate(course.get("videos") or [], 1)
+           if (vid := youtube_id(v.get("url") if isinstance(v, dict) else None))}
+    for mf in manifests or []:
+        video = mf.get("video") or {}
+        if video.get("id") and video.get("index") and video["index"] not in out:
+            out[int(video["index"])] = video["id"]
+    return out
+
+
+def fmt_hms(t: int) -> str:
+    h, rem = divmod(int(t), 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}"
+
+
+def play_link(video_id: str, t: int) -> str:
+    return f"[▶ {fmt_hms(t)}](https://youtu.be/{video_id}?t={int(t)})"
+
+
+# 펜스 코드 블록 — 목록 안에서 들여 쓴 펜스도 펜스로 본다 (하드랩 검사와 같은 관대함)
+_FENCE_OPEN_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+_FENCE_CLOSE_RE = re.compile(r"^\s*(`{3,}|~{3,})\s*$")
+
+
+def fence_mask(lines: list[str]) -> list[bool]:
+    """각 줄이 펜스 코드 블록(여는·닫는 줄 포함) 안인가."""
+    mask: list[bool] = []
+    fence = None
+    for ln in lines:
+        if fence is None:
+            m = _FENCE_OPEN_RE.match(ln)
+            if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+                fence = m.group(1)
+                mask.append(True)
+            else:
+                mask.append(False)
+            continue
+        mask.append(True)
+        m = _FENCE_CLOSE_RE.match(ln)
+        if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):
+            fence = None
+    return mask
+
+
+_ATX_RE = re.compile(r"^ {0,3}(#{1,6})(?=[ \t]|$)[ \t]*(.*?)[ \t]*$")
+_ATX_CLOSE_RE = re.compile(r"(?:^|[ \t]+)#+$")
+CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+_TAG_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?/?>")
+
+
+def atx_heading(line: str) -> tuple[int, str] | None:
+    """ATX 헤더면 (레벨, 원문 텍스트 — 닫는 # 제외)."""
+    m = _ATX_RE.match(line)
+    if not m:
+        return None
+    return len(m.group(1)), _ATX_CLOSE_RE.sub("", m.group(2))
+
+
+def _inline_plain(s: str) -> str:
+    import html
+    s = re.sub(r"<!--.*?-->", "", s)
+    s = _TAG_RE.sub("", s)                                   # HTML 태그는 글자를 남기지 않는다
+    s = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", s)          # 이미지 → alt
+    s = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", s)           # 링크 → 텍스트
+    s = re.sub(r"(?<![\w*])(\*{1,3}|_{1,3})(?=\S)(.+?)(?<=\S)\1(?![\w*])", r"\2", s)  # 강조
+    s = _UNESCAPE_RE.sub(r"\1", s)
+    return html.unescape(s)
+
+
+def heading_plain(raw: str) -> str:
+    """헤더 원문 → 렌더링된 글자 (GitHub 이 슬러그를 만드는 입력)."""
+    out, pos = [], 0
+    for m in CODE_SPAN_RE.finditer(raw):
+        out.append(_inline_plain(raw[pos:m.start()]))
+        code = m.group(2)
+        if len(code) >= 2 and code[0] == code[-1] == " " and code.strip():
+            code = code[1:-1]
+        out.append(code)
+        pos = m.end()
+    out.append(_inline_plain(raw[pos:]))
+    return "".join(out).strip()
+
+
+# github-slugger 가 남기는 문자: Alphabetic · Mark · Decimal_Number ·
+# Connector_Punctuation · 공백 · 하이픈. 나머지(구두점·기호·이모지·`·`·`—`·ZWJ 등)는
+# 지운다. Alphabetic 중 범주 L/Nl/M 밖에 있는 것은 원 문자 류뿐이다. 참조 구현
+# (github-slugger 2.0.0) 과 전 코드 포인트를 대조해 Unicode 13 이후 새로 배정된
+# 문자 외에는 일치함을 확인했다.
+_GFM_KEEP_CATS = frozenset({"Lu", "Ll", "Lt", "Lm", "Lo", "Nl", "Mn", "Mc", "Me", "Nd", "Pc"})
+_GFM_OTHER_ALPHABETIC = ((0x24B6, 0x24E9), (0x1F130, 0x1F149), (0x1F150, 0x1F169),
+                         (0x1F170, 0x1F189))
+
+
+def _gfm_keep(ch: str) -> bool:
+    if ch in " -":
+        return True
+    if unicodedata.category(ch) in _GFM_KEEP_CATS:
+        return True
+    cp = ord(ch)
+    return any(a <= cp <= b for a, b in _GFM_OTHER_ALPHABETIC)
+
+
+def gfm_slug(text: str) -> str:
+    """헤더 텍스트 → GFM 자동 앵커 (github-slugger 규칙, 한글 유지, 중복 접미사 없음).
+
+    소문자화 → 허용 문자 외 삭제 → 공백 하나당 하이픈 하나. 하이픈을 합치지 않는다:
+    `1.17.1 라우터 · 작업 규칙` → `1171-라우터--작업-규칙`.
+    """
+    t = unicodedata.normalize("NFC", text).lower()
+    return "".join(c for c in t if _gfm_keep(c)).replace(" ", "-")
+
+
+class GfmSlugger:
+    """문서 하나의 헤더 앵커 발급기 — 같은 슬러그가 다시 나오면 -1, -2 … (github-slugger)."""
+
+    def __init__(self):
+        self.occurrences: dict[str, int] = {}
+
+    def slug(self, text: str) -> str:
+        base = result = gfm_slug(text)
+        while result in self.occurrences:
+            self.occurrences[base] += 1
+            result = f"{base}-{self.occurrences[base]}"
+        self.occurrences[result] = 0
+        return result
+
+
+def md_headings(text: str) -> list[dict]:
+    """문서의 ATX 헤더 (펜스 밖) + 렌더러가 붙이는 자동 앵커 id.
+
+    merge(index·문서 안 링크)와 verify(링크 검사)가 공유하는 유일한 슬러거다.
+    """
+    lines = text.splitlines()
+    mask = fence_mask(lines)
+    slugger = GfmSlugger()
+    out = []
+    for i, ln in enumerate(lines):
+        if mask[i]:
+            continue
+        h = atx_heading(ln)
+        if not h:
+            continue
+        title = heading_plain(h[1])
+        out.append({"line": i + 1, "level": h[0], "title": title, "id": slugger.slug(title)})
+    return out
+
+
+def heading_ids(text: str) -> set[str]:
+    return {unicodedata.normalize("NFC", h["id"]) for h in md_headings(text)}
+
+
+LEGACY_HEADER_ANCHOR_RE = re.compile(r"[ \t]*<!--\s*v=(\d+)\s+t=(\d+)\s*-->")
+
+
+def section_mark(lines: list[str], idx: int, mask: list[bool] | None = None) -> dict | None:
+    """헤더(lines[idx]) 의 시간 표지. 시간 표지가 없는 헤더면 None.
+
+    우선순위: 헤더 아래 `[//]: # (v=N t=N)` > 레거시 헤더 끝 `<!-- v=N t=N -->` >
+    헤더 바로 아래 ▶ 링크. 반환 {v, t, source, link: {id, t}|None,
+    bad: [{line(0-기반), msg}] — 문법 오류}.
+    v 가 ▶ 링크에서만 오면 None — 영상 ID → 번호 대조는 호출자가 한다(video_ids).
+    """
+    v = t = source = None
+    bad: list[dict] = []
+    lm = LEGACY_HEADER_ANCHOR_RE.search(lines[idx])
+    if lm:
+        v, t, source = int(lm.group(1)), int(lm.group(2)), "legacy"
+    link = None
+    for j in range(idx + 1, min(len(lines), idx + 4)):
+        ln = lines[j]
+        if not ln.strip():
+            continue
+        if (mask and mask[j]) or atx_heading(ln):
+            break
+        note = parse_hidden_note(ln)
+        if note is not None:
+            am = ANCHOR_NOTE_RE.match(note)
+            if am:
+                v, t, source = int(am.group(1)), int(am.group(2)), "note"
+            elif re.match(r"^[vt]=", note):
+                bad.append({"line": j, "msg": f"앵커 주석 문법 오류: {ln.strip()[:60]}"})
+            continue
+        if ln.lstrip().startswith("[▶"):
+            pm = PLAY_LINK_RE.match(ln.lstrip())
+            if pm:
+                link = {"id": pm.group("id1") or pm.group("id2"),
+                        "t": int(pm.group("t1") or pm.group("t2"))}
+            else:
+                bad.append({"line": j, "msg": f"▶ 링크 문법 오류: {ln.strip()[:60]}"})
+        break
+    if source is None and link:
+        t, source = link["t"], "link"
+    if source is None and not bad:
+        return None
+    return {"v": v, "t": t, "source": source, "link": link, "bad": bad}
+
+
+# 원시 HTML — CommonMark 의 raw HTML 중 docs 에 나타날 수 있는 것.
+# 자동 링크 `<https://…>` · `<a@b.c>` 와 엔티티 `&lt;` 는 HTML 이 아니다.
+_RAW_HTML_RE = re.compile(
+    r"<!--(?:.*?-->|.*$)"                                                  # 주석
+    r"|<(?P<etag>[A-Za-z][A-Za-z0-9-]*)(?:\s[^<>]*)?>\s*</(?P=etag)\s*>"   # 빈 요소 <a id></a>
+    r"|<(?P<close>/)?(?P<tag>[A-Za-z][A-Za-z0-9-]*)(?:\s[^<>]*)?/?>"       # 여는·닫는 태그
+    r"|<![A-Za-z][^>]*>|<\?.*?\?>|<!\[CDATA\[")
+
+
+def raw_html(text: str, allow: frozenset[str] | set[str] = frozenset()) -> list[dict]:
+    """펜스·인라인 코드 밖의 원시 HTML 조각 [{line, html}]. allow = 허용 태그 이름(소문자)."""
+    lines = text.splitlines()
+    mask = fence_mask(lines)
+    hits = []
+    for i, ln in enumerate(lines):
+        if mask[i] or "<" not in ln:
+            continue
+        s = CODE_SPAN_RE.sub(lambda m: " " * len(m.group(0)), ln)
+        for m in _RAW_HTML_RE.finditer(s):
+            tag = (m.group("etag") or m.group("tag") or "").lower()
+            if tag and tag in allow:
+                continue
+            hits.append({"line": i + 1, "html": ln[m.start():m.end()][:80]})
+    return hits
+
+
+def hidden_note_problems(text: str) -> list[dict]:
+    """렌더링에 노출되는 숨김 주석 [{line, msg}].
+
+    `[//]: # (…)` 는 (1) 0열에서 시작하는 단독 줄이고 (2) title 규칙을 지키며
+    (3) 앞 줄이 빈 줄·헤더·다른 숨김 주석·펜스 끝일 때만 숨겨진다. 문단·목록·인용·
+    표 바로 다음 줄에 붙으면 그 블록의 이어쓰기가 되어 글자 그대로 보인다.
+    """
+    lines = text.splitlines()
+    mask = fence_mask(lines)
+    out = []
+    for i, ln in enumerate(lines):
+        if mask[i] or not HIDDEN_NOTE_HINT_RE.search(ln):
+            continue
+        s = CODE_SPAN_RE.sub("", ln)
+        if not HIDDEN_NOTE_HINT_RE.search(s):
+            continue
+        if parse_hidden_note(ln) is None:
+            hint = (" — 괄호가 들어가면 큰따옴표로 감쌀 것: [//]: # \"src: … (…)\""
+                    if re.match(r"^\[//\]: # \(", ln) else "")
+            out.append({"line": i + 1, "msg": f"형식 오류로 렌더링에 노출됨{hint}: {ln.strip()[:60]}"})
+            continue
+        prev = lines[i - 1] if i > 0 else ""
+        if (prev.strip() and not atx_heading(prev) and parse_hidden_note(prev) is None
+                and not (mask[i - 1] and _FENCE_CLOSE_RE.match(prev))):
+            out.append({"line": i + 1,
+                        "msg": f"앞 줄에 빈 줄 없이 붙어 렌더링에 노출됨: {ln.strip()[:60]}"})
+    return out
+
+
 def sections_from_md(md_path: Path) -> list[dict]:
-    """헤더 라인 말미의 기계 앵커 <!-- v=N t=N --> 를 섹션 목록으로 추출."""
+    """섹션(H2/H3) 헤더와 그 시간 표지를 추출 (section_mark — 새 형식·레거시 모두)."""
+    lines = md_path.read_text(encoding="utf-8").splitlines()
+    mask = fence_mask(lines)
     sections = []
-    for line in md_path.read_text(encoding="utf-8").splitlines():
-        m = HEADER_ANCHOR_RE.match(line)
-        if m:
-            title = unicodedata.normalize("NFC", m.group(2).strip())
-            sections.append({"title": title, "v": int(m.group(3)), "t": int(m.group(4))})
+    for i, line in enumerate(lines):
+        if mask[i]:
+            continue
+        h = atx_heading(line)
+        if not h or h[0] not in (2, 3):
+            continue
+        mark = section_mark(lines, i, mask)
+        if not mark or mark["t"] is None:
+            continue
+        title = unicodedata.normalize("NFC", LEGACY_HEADER_ANCHOR_RE.sub("", h[1]).strip())
+        sections.append({"title": title, "v": mark["v"], "t": mark["t"]})
     return sections
+
 
 
 def sections_sync(ws: Path, course: dict, ch: str, notes: Path | None) -> dict:
@@ -1747,13 +2092,31 @@ def main(argv=None):
     p = sub.add_parser("notes-ratio", help="notes 본문(마크업 제외) / transcript 글자수 — make-notes 분량 측정의 정본")
     p.add_argument("ch")
 
+    p = sub.add_parser("anchors", help="헤더 목록 + GFM 자동 앵커 id (index·문서 안 링크는 이 id 로)")
+    p.add_argument("paths", nargs="+")
+
     p = sub.add_parser("slugify")
+    p.add_argument("--gfm", action="store_true",
+                   help="헤더 앵커(GFM 자동 슬러그, 중복 접미사 없음) — 기본은 파일명용 고정 슬러그")
     p.add_argument("text")
 
     args = ap.parse_args(argv)
 
     if args.cmd == "slugify":
-        print(slugify(args.text))
+        print(gfm_slug(heading_plain(args.text)) if args.gfm else slugify(args.text))
+        return
+    if args.cmd == "anchors":
+        out = []
+        for raw in args.paths:
+            text = Path(raw).read_text(encoding="utf-8")
+            lines = text.splitlines()
+            mask = fence_mask(lines)
+            heads = md_headings(text)
+            for h in heads:
+                mark = section_mark(lines, h["line"] - 1, mask)
+                h["t"] = mark["t"] if mark else None
+            out.append({"file": raw, "headings": heads})
+        print(json.dumps(out if len(out) > 1 else out[0], ensure_ascii=False, indent=2))
         return
     if args.cmd == "blanks":
         reports = []

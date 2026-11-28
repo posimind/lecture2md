@@ -5,8 +5,9 @@
 # ///
 """결정론 검증 (§8.6 1단) — 기계로 검사 가능한 것은 전부 여기서.
 
-검사: 원본불변 / 분할무결성 / 앵커형식 / provenance / 분량·커버리지 / 시크릿
-      / 하드랩 / 실습완성(잔여 빈칸·구문·미정의 이름·근거 표식·가시 경고·출력 반영)
+검사: 원본불변 / 분할무결성(상대 링크·문서 안 앵커) / 앵커형식 / provenance / 분량·커버리지
+      / 시크릿 / 하드랩 / 원시HTML·숨김주석 / 실습완성(잔여 빈칸·구문·미정의 이름·근거
+      표식·가시 경고·출력 반영)
 exit code: PASS(0) / REVIEW(1) / FAIL(2)  — run_batch.sh 의 게이트.
 
 결과는 build/logs/verify-chN.json 에 기록하고, REVIEW 항목은
@@ -23,42 +24,47 @@ import sys
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from l2m import (  # noqa: E402
     notes_ratio,
-    ANCHOR_RE,
     DEVIATION_RE,
-    HEADER_ANCHOR_RE,
+    LEGACY_SRC_RE,
     NOTE_NO_VIDEO_RE,
+    PLAY_ANY_RE,
+    PLAY_LINK_RE,
+    atx_heading,
     detect_blanks,
     doc_files,
     drop_ignored,
     effective_span,
+    fence_mask,
     fill_audit,
     find_workspace,
+    heading_ids,
+    hidden_note_problems,
     ignore_ranges,
     iter_files,
     load_course,
     norm_text,
     notebook_code_cells,
+    parse_hidden_note,
     parse_transcript,
+    raw_html,
     resolve_materials,
+    section_mark,
     sha256_file,
+    src_notes,
     syntax_errors,
     transcript_metrics,
     transcript_violations,
     undefined_names,
+    video_ids,
 )
 
 BUCKET_SEC = 600  # 커버리지 버킷 = 10분
-PLAY_LINK_RE = re.compile(
-    r"\[▶[^\]]*\]\((?:https?://)?(?:youtu\.be/(?P<id1>[\w-]+)\?t=(?P<t1>\d+)"
-    r"|(?:www\.)?youtube\.com/watch\?v=(?P<id2>[\w-]+)&t=(?P<t2>\d+)s?)\)"
-)
 MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
-SRC_RE = re.compile(r"<!--\s*src:\s*([^>]+?)\s*-->")
-BROKEN_ANCHOR_RE = re.compile(r"<!--\s*(?:v=\S*\s+)?t=(?!\d+\s*-->)")
 
 SECRET_PATTERNS = [
     ("aws-access-key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
@@ -151,7 +157,6 @@ def check_split(rep: Report, course: dict, ch: str, files: list[Path]):
                      f"(총 {total_chars:,}자, max_chars_per_file {max_chars:,} 기준 "
                      f"최대 {allowed}개) — 크기 초과분만 H2 경계에서 나눌 것")
 
-    names = {f.name for f in files} | {"index.md"}
     for f in files:
         text = f.read_text(encoding="utf-8")
         head = "\n".join(text.splitlines()[:5])
@@ -165,7 +170,7 @@ def check_split(rep: Report, course: dict, ch: str, files: list[Path]):
             target_path = target.split("#")[0]
             if not target_path:
                 continue
-            resolved = (f.parent / target_path).resolve()
+            resolved = (f.parent / unquote(target_path)).resolve()
             if not resolved.exists():
                 rep.fail("분할무결성", f"{f.name}: 깨진 상대 링크 → {target}")
         # prev/next 는 상대 링크 검사로 커버되지만 체인 연결성도 확인
@@ -177,52 +182,108 @@ def check_split(rep: Report, course: dict, ch: str, files: list[Path]):
             rep.review("분할무결성", f"{f.name}: next 링크가 {files[i + 1].name} 를 가리키지 않음")
         if i > 0 and files[i - 1].name not in linked:
             rep.review("분할무결성", f"{f.name}: prev 링크가 {files[i - 1].name} 를 가리키지 않음")
+    check_fragments(rep, files, index)
+
+
+def check_fragments(rep: Report, files: list[Path], index: Path):
+    """`문서.md#앵커` · `#앵커` 의 앵커가 대상 문서의 헤더 자동 앵커(GFM)로 존재하는가.
+
+    `<a id>` 를 넣지 않으므로 링크는 렌더러가 헤더 텍스트로 만드는 id 에만 걸린다 —
+    헤더를 손으로 고치면 id 가 바뀌어 index 링크가 조용히 끊긴다. index.md 는 이
+    챕터 문서로 가는 링크만 본다 (다른 챕터는 그 챕터의 verify 가 본다).
+    """
+    nfc = lambda s: unicodedata.normalize("NFC", s)  # noqa: E731
+    cache: dict[Path, set[str]] = {}
+    chapter = {f.resolve() for f in files}
+    for f in [*files, *([index] if index.exists() else [])]:
+        broken = []
+        lines = f.read_text(encoding="utf-8").splitlines()
+        mask = fence_mask(lines)
+        for i, line in enumerate(lines):
+            if mask[i]:
+                continue
+            for m in MD_LINK_RE.finditer(line):
+                path_part, sep, frag = m.group(1).partition("#")
+                if not sep or not frag or path_part.startswith(("http://", "https://", "mailto:")):
+                    continue
+                dest = f.resolve() if not path_part else (f.parent / unquote(path_part)).resolve()
+                if (f == index and dest not in chapter) or dest.suffix != ".md" or not dest.exists():
+                    continue  # 파일 자체가 없으면 상대 링크 검사가 잡는다
+                if dest not in cache:
+                    cache[dest] = heading_ids(dest.read_text(encoding="utf-8"))
+                if nfc(unquote(frag)) not in cache[dest]:
+                    broken.append(m.group(1))
+        if broken:
+            rep.fail("분할무결성",
+                     f"{f.name}: 대상 문서에 없는 앵커로 가는 링크 {len(broken)}개 "
+                     f"(첫: {broken[0]}) — 헤더 자동 앵커는 `l2m.py anchors <문서>` 의 id 를 "
+                     f"쓸 것 (기존 <a id> 문서는 `l2m.py migrate-html`)")
 
 
 # ── 검사 3: 앵커 형식 ───────────────────────────────────────────────────
+#
+# 섹션 시간은 헤더 바로 아래 ▶ 링크가 정본이다 (`[▶ 0:06:07](https://youtu.be/ID?t=367)`).
+# v(강좌 영상 번호)는 링크의 영상 ID 를 course.yaml videos 에 대조해 얻는다. ▶ 링크로
+# 표현할 수 없을 때만 헤더 아래 `[//]: # (v=N t=N)` 가 시간을 정한다.
 
 def check_anchors(rep: Report, course: dict, ch: str, files: list[Path], manifest: dict):
     n_videos = len(course["videos"])
     video = manifest.get("video", {})
     vid, t0, t1 = video.get("id", ""), video.get("t_start", 0), video.get("t_end", 10**9)
+    index_of = {v: k for k, v in video_ids(course, [manifest] if manifest else []).items()}
     total_anchors = 0
     header_ts: list[int] = []
 
     for f in files:
         lines = f.read_text(encoding="utf-8").splitlines()
+        mask = fence_mask(lines)
+        bad_play: set[int] = set()
+        for i, line in enumerate(lines):
+            if mask[i]:
+                continue
+            for m in PLAY_ANY_RE.finditer(line):   # 문서 어디서든 (표 안 근거 링크 포함)
+                if "youtu" in m.group(1) and not PLAY_LINK_RE.match(m.group(0)):
+                    bad_play.add(i)
+                    rep.fail("앵커형식", f"{f.name}:{i + 1}: ▶ 링크 문법 오류: {m.group(0)[:60]}")
         file_header_ts: list[int] = []
-        for ln, line in enumerate(lines, 1):
-            if BROKEN_ANCHOR_RE.search(line) and not ANCHOR_RE.search(line):
-                rep.fail("앵커형식", f"{f.name}:{ln}: 앵커 문법 오류: {line.strip()[:60]}")
-            for m in ANCHOR_RE.finditer(line):
-                total_anchors += 1
-                v, t = int(m.group(1)), int(m.group(2))
-                if not (1 <= v <= n_videos):
-                    rep.fail("앵커형식", f"{f.name}:{ln}: v={v} 범위 밖 (videos {n_videos}개)")
-                if not (t0 - 90 <= t <= t1 + 90):
-                    rep.review("앵커형식", f"{f.name}:{ln}: t={t} 가 챕터 구간 [{t0},{t1}] 밖")
-            hm = HEADER_ANCHOR_RE.match(line)
-            if hm:
-                t = int(hm.group(4))
-                file_header_ts.append(t)
-                # ▶ 독자용 링크: 헤더 다음 3줄 안
-                window = "\n".join(lines[ln : ln + 3])
-                pm = PLAY_LINK_RE.search(window)
-                if not pm:
-                    rep.review("앵커형식", f"{f.name}:{ln}: 섹션 헤더에 ▶ 타임스탬프 링크 없음")
-                else:
-                    link_id = pm.group("id1") or pm.group("id2")
-                    link_t = int(pm.group("t1") or pm.group("t2"))
-                    if vid and link_id != vid:
-                        rep.fail("앵커형식", f"{f.name}:{ln}: ▶ 링크 영상 ID 불일치 ({link_id} ≠ {vid})")
-                    if abs(link_t - t) > 5:
-                        rep.review("앵커형식", f"{f.name}:{ln}: ▶ 링크 t={link_t} ≠ 앵커 t={t}")
+        for i, line in enumerate(lines):
+            h = None if mask[i] else atx_heading(line)
+            if not h or h[0] not in (2, 3):
+                continue
+            ln = i + 1
+            mark = section_mark(lines, i, mask)
+            if not mark:
+                continue                         # 시간 표지가 없는 헤더 (참고 자료 등)
+            for b in mark["bad"]:
+                if b["line"] not in bad_play:
+                    rep.fail("앵커형식", f"{f.name}:{b['line'] + 1}: {b['msg']}")
+            if mark["t"] is None:
+                continue
+            total_anchors += 1
+            t, link = mark["t"], mark["link"]
+            v = mark["v"] if mark["v"] is not None else index_of.get(link["id"]) if link else None
+            if v is None:
+                rep.fail("앵커형식", f"{f.name}:{ln}: ▶ 링크 영상 ID {link['id']} 가 "
+                                    f"course.yaml videos 에 없음")
+            elif not (1 <= v <= n_videos):
+                rep.fail("앵커형식", f"{f.name}:{ln}: v={v} 범위 밖 (videos {n_videos}개)")
+            if not (t0 - 90 <= t <= t1 + 90):
+                rep.review("앵커형식", f"{f.name}:{ln}: t={t} 가 챕터 구간 [{t0},{t1}] 밖")
+            file_header_ts.append(t)
+            if not link:
+                rep.review("앵커형식", f"{f.name}:{ln}: 섹션 헤더에 ▶ 타임스탬프 링크 없음")
+                continue
+            if vid and link["id"] != vid:
+                rep.fail("앵커형식", f"{f.name}:{ln}: ▶ 링크 영상 ID 불일치 ({link['id']} ≠ {vid})")
+            if abs(link["t"] - t) > 5:
+                rep.review("앵커형식", f"{f.name}:{ln}: ▶ 링크 t={link['t']} ≠ 앵커 t={t}")
         if any(b < a for a, b in zip(file_header_ts, file_header_ts[1:])):
             rep.review("앵커형식", f"{f.name}: 섹션 앵커 시간이 단조 증가하지 않음")
         header_ts += file_header_ts
 
     if total_anchors == 0:
-        rep.fail("앵커형식", f"{ch} 문서에 기계 앵커가 하나도 없음")
+        rep.fail("앵커형식", f"{ch} 문서에 섹션 시간 표지가 하나도 없음 — "
+                            f"섹션 헤더 바로 다음 줄에 [▶ h:mm:ss](https://youtu.be/ID?t=초)")
     if any(b < a for a, b in zip(header_ts, header_ts[1:])):
         rep.review("앵커형식", "파일 순서 전체에서 섹션 앵커 시간이 단조 증가하지 않음")
     return header_ts
@@ -235,15 +296,15 @@ def check_provenance(rep: Report, course: dict, ch: str, files: list[Path]):
     ingested_dir = build / ch / "ingested"
     docs_srcs = set()
     for f in files:
-        docs_srcs |= {s.strip() for s in SRC_RE.findall(f.read_text(encoding="utf-8"))}
+        docs_srcs |= set(src_notes(f.read_text(encoding="utf-8")))
 
     if not ingested_dir.exists():
         rep.info("provenance", "ingested/ 없음 — 참조 자료가 없는 챕터")
         return
     for ing in sorted(ingested_dir.glob("*.md")):
-        srcs = {s.strip() for s in SRC_RE.findall(ing.read_text(encoding="utf-8"))}
+        srcs = set(src_notes(ing.read_text(encoding="utf-8")))
         if not srcs:
-            rep.review("provenance", f"{ing.name}: 출처 주석 <!-- src: ... --> 없음")
+            rep.review("provenance", f"{ing.name}: 출처 표지 [//]: # (src: ...) 없음")
             continue
         # 원 출처 기준 대조: ingested 자료의 출처가 docs 어디에도 없으면 통합 누락 의심
         if not (srcs & docs_srcs) and not any(
@@ -441,6 +502,35 @@ def check_wrap(rep: Report, course: dict, ch: str, files: list[Path]):
         rep.info("하드랩", "문단 중간 줄바꿈 없음")
 
 
+# ── 검사 9b: 원시 HTML / 숨김 주석 ─────────────────────────────────────
+#
+# docs 는 HTML 을 끈 뷰어(markdown-it `html: False` 등)에서도 읽힌다. 거기서 원시
+# HTML 은 `&lt;a id=…&gt;` 처럼 글자로 노출된다 — 헤더 끝 기계 앵커 주석이면 헤더
+# 안에서. 기계용 정보는 숨김 주석 `[//]: # (…)` 로, 문서 안 링크는 헤더 자동 앵커로.
+# 허용 태그는 course.yaml `verify.allow_html_tags` (기본 없음 — 허용해도 HTML 을 끈
+# 뷰어에서는 노출된다).
+
+def check_raw_html(rep: Report, course: dict, ch: str, files: list[Path]):
+    index = Path(course["paths"]["docs"]) / "index.md"
+    allow = frozenset(course["verify"].get("allow_html_tags") or [])
+    total = 0
+    for f in [*files, *([index] if index.exists() else [])]:
+        text = f.read_text(encoding="utf-8")
+        hits = raw_html(text, allow)
+        if hits:
+            total += len(hits)
+            sample = ", ".join(f"{h['line']}행 {h['html'][:32]}" for h in hits[:3])
+            rep.fail("원시HTML",
+                     f"{f.name}: 원시 HTML {len(hits)}개 ({sample}{' …' if len(hits) > 3 else ''})"
+                     f" — HTML 을 끈 뷰어에서 글자로 노출된다. 기계용 정보는 [//]: # (…), "
+                     f"문서 안 링크는 헤더 자동 앵커로 (기존 문서: `l2m.py migrate-html`)")
+        for prob in hidden_note_problems(text):
+            rep.fail("숨김주석", f"{f.name}:{prob['line']}: {prob['msg']}")
+    if files and not total:
+        rep.info("원시HTML", "원시 HTML 없음" +
+                 (f" (허용 태그: {', '.join(sorted(allow))})" if allow else ""))
+
+
 # ── 검사 10: 실습 자료 완성·통합 ────────────────────────────────────────
 
 def check_filled(rep: Report, course: dict, ch: str, files: list[Path], ws: Path):
@@ -497,12 +587,12 @@ def check_filled(rep: Report, course: dict, ch: str, files: list[Path], ws: Path
 
     docs_srcs = set()
     for f in files:
-        docs_srcs |= {nfc(s.strip()) for s in SRC_RE.findall(f.read_text(encoding="utf-8"))}
+        docs_srcs |= {nfc(s) for s in src_notes(f.read_text(encoding="utf-8"))}
     if not any(n in d for n in names for d in docs_srcs):
         rep.fail("실습완성",
                  f"완성된 실습 자료가 docs 본문에 통합되지 않음 "
                  f"({', '.join(sorted(names))}) — 링크만으로는 부족하다: "
-                 f"코드 블록 + <!-- src: ... --> 로 통합할 것")
+                 f"코드 블록 + [//]: # (src: ...) 로 통합할 것")
     else:
         rep.info("실습완성", f"실습 자료 {len(names)}개 본문 통합 확인")
 
@@ -517,12 +607,19 @@ VISIBLE_WARN_RE = re.compile(r"^\s*>\s*⚠")
 def _visible_warning_near(text: str, cell: int, span: int = 10) -> bool:
     """docs 에서 `cell.N` provenance 주위 ±span 줄에 독자에게 보이는 `> ⚠` 줄이 있는가.
 
-    HTML 주석 속 ⚠ 는 렌더링되지 않으므로 세지 않는다.
+    숨김 주석·HTML 주석 속 ⚠ 는 렌더링되지 않으므로 세지 않는다.
     """
     lines = text.splitlines()
-    pat = re.compile(rf"<!--\s*src:[^>]*\bcell\.{cell}\b")
+    pat = re.compile(rf"\bcell\.{cell}\b")
+
+    def mentions(ln: str) -> bool:
+        body = parse_hidden_note(ln)
+        if body is not None:
+            return body.startswith("src:") and bool(pat.search(body))
+        return any(pat.search(m.group(1)) for m in LEGACY_SRC_RE.finditer(ln))
+
     for i, ln in enumerate(lines):
-        if pat.search(ln):
+        if mentions(ln):
             for j in range(max(0, i - span), min(len(lines), i + span + 1)):
                 if VISIBLE_WARN_RE.match(lines[j]):
                     return True
@@ -567,7 +664,7 @@ def check_filled_quality(rep: Report, course: dict, ch: str, files: list[Path], 
         if hidden:
             rep.review("실습완성",
                        f"{f.name}: 맥락 작성/영상과 다름 셀이 docs 에 가시 경고(`> ⚠️`) 없이 실림 — "
-                       f"cell {hidden[:8]} (HTML 주석만으로는 독자가 알 수 없다)")
+                       f"cell {hidden[:8]} (숨김 주석만으로는 독자가 알 수 없다)")
         # (3) 저장된 실행 출력이 docs 에 하나도 반영되지 않았는가
         outs = []
         for i, src, c in cells:
@@ -646,6 +743,7 @@ def main():
     check_frames(rep, course, ch, files, manifest)
     check_secrets(rep, course, ch, files)
     check_wrap(rep, course, ch, files)
+    check_raw_html(rep, course, ch, files)
     check_filled(rep, course, ch, files, ws)
 
     # ── 보고 ──

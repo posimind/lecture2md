@@ -108,21 +108,23 @@ def make_build(ws: Path):
     head = f"""\
 # ch1 노트
 
-## 개요 Overview <!-- v=1 t=30 -->
+## 개요 Overview
 [▶ 0:30](https://youtu.be/{VIDEO_ID}?t=30)
 
-<!-- src: slides/ch1.pdf p.1 -->
+[//]: # (src: slides/ch1.pdf p.1)
+
 """
     mid = f"""
 
-## 심화 Deep Dive <!-- v=1 t=700 -->
+## 심화 Deep Dive
 [▶ 11:40](https://youtu.be/{VIDEO_ID}?t=700)
 
-<!-- src: slides/ch1.pdf p.2 -->
+[//]: # (src: slides/ch1.pdf p.2)
+
 """
     tail = f"""
 
-## 마무리 Wrap Up <!-- v=1 t=1300 -->
+## 마무리 Wrap Up
 [▶ 21:40](https://youtu.be/{VIDEO_ID}?t=1300)
 
 """
@@ -148,10 +150,14 @@ def make_build(ws: Path):
     write(build / "ingested" / "notebook-ch1.md", """\
 # notebook-ch1
 
-## cell.0 <!-- src: notebooks/ch1.ipynb cell.0 -->
+## cell.0
+[//]: # (src: notebooks/ch1.ipynb cell.0)
+
 # 실습 ch1
 
-## cell.1 <!-- src: notebooks/ch1.ipynb cell.1 -->
+## cell.1
+[//]: # (src: notebooks/ch1.ipynb cell.1)
+
 ```python
 from l2m_fixture import run_pipeline
 run_pipeline(stage='align')
@@ -161,11 +167,15 @@ run_pipeline(stage='align')
     write(build / "ingested" / "slides-ch1.md", """\
 # slides-ch1
 
-## Overview <!-- src: slides/ch1.pdf p.1 -->
+## Overview
+[//]: # (src: slides/ch1.pdf p.1)
+
 - goal one
 - goal two
 
-## Deep Dive <!-- src: slides/ch1.pdf p.2 -->
+## Deep Dive
+[//]: # (src: slides/ch1.pdf p.2)
+
 - alignment
 - anchors
 """)
@@ -199,14 +209,15 @@ def make_docs(ws: Path):
     docs = ws / "docs"
     f1, f2 = "ch1-01-overview.md", "ch1-02-deep-dive.md"
 
+    # 섹션 링크는 헤더 자동 앵커(GFM) — l2m.py anchors 가 주는 id
     write(docs / "index.md", f"""\
 # Fixture 강의 — 목차
 
 > 본 문서는 개인 학습용 내부 보관 자료입니다. 재배포를 금지합니다.
 
 ## ch1
-- [개요 Overview]({f1})
-- [심화 Deep Dive]({f2})
+- [개요 Overview]({f1}#개요-overview) — [▶ 0:30](https://youtu.be/{VIDEO_ID}?t=30)
+- [심화 Deep Dive]({f2}#심화-deep-dive) — [▶ 11:40](https://youtu.be/{VIDEO_ID}?t=700)
 """)
 
     write(docs / f1, f"""\
@@ -214,10 +225,11 @@ def make_docs(ws: Path):
 
 # ch1 — 개요
 
-## 개요 Overview <!-- v=1 t=30 -->
+## 개요 Overview
 [▶ 0:30](https://youtu.be/{VIDEO_ID}?t=30)
 
-<!-- src: slides/ch1.pdf p.1 -->
+[//]: # (src: slides/ch1.pdf p.1)
+
 - goal one
 - goal two
 
@@ -229,10 +241,11 @@ def make_docs(ws: Path):
 
 # ch1 — 심화
 
-## 심화 Deep Dive <!-- v=1 t=700 -->
+## 심화 Deep Dive
 [▶ 11:40](https://youtu.be/{VIDEO_ID}?t=700)
 
-<!-- src: slides/ch1.pdf p.2 -->
+[//]: # (src: slides/ch1.pdf p.2)
+
 - alignment
 - anchors
 
@@ -243,9 +256,10 @@ def make_docs(ws: Path):
 ```python
 run_pipeline(stage='align')
 ```
-<!-- src: notebooks/ch1.ipynb cell.1 -->
 
-## 마무리 Wrap Up <!-- v=1 t=1300 -->
+[//]: # (src: notebooks/ch1.ipynb cell.1)
+
+## 마무리 Wrap Up
 [▶ 21:40](https://youtu.be/{VIDEO_ID}?t=1300)
 
 챕터 정리와 다음 챕터 예고.

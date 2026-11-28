@@ -63,13 +63,21 @@ echo "tampered" >> "$WS/sources/notebooks/ch1.ipynb"
 expect 2 "sources 변경 검출"            uv run --quiet "$VERIFY" ch1 --workspace "$WS"
 
 echo "[4] 앵커 문법 오류 → FAIL(2)"
+# 섹션 시간의 정본은 헤더 바로 아래 ▶ 링크다 — t 가 정수가 아니면 시간을 잃는다.
 fresh anchor
 python3 - "$WS" <<'EOF'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]) / "docs" / "ch1-02-deep-dive.md"
-p.write_text(p.read_text().replace("t=700 -->", "t=oops -->"))
+p.write_text(p.read_text().replace("?t=700)", "?t=oops)"))
 EOF
-expect 2 "깨진 앵커 검출"               uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+expect 2 "깨진 ▶ 링크 검출"             uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+fresh anchor_note
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "docs" / "ch1-02-deep-dive.md"
+p.write_text(p.read_text().replace("## 마무리 Wrap Up\n", "## 마무리 Wrap Up\n[//]: # (v=1 t=oops)\n"))
+EOF
+expect 2 "깨진 앵커 숨김 주석 검출"     uv run --quiet "$VERIFY" ch1 --workspace "$WS"
 
 echo "[5] 분할 무결성 위반 → FAIL(2)"
 fresh split
@@ -121,7 +129,7 @@ import sys, pathlib
 p = pathlib.Path(sys.argv[1]) / "build" / "ch1" / "notes.md"
 text = p.read_text()
 # 본문을 대폭 줄여 notes_ratio 하한 미달 유도 (헤더·앵커는 유지)
-lines = [l for l in text.splitlines() if l.startswith(("#", "[▶", "<!--")) or not l.strip()]
+lines = [l for l in text.splitlines() if l.startswith(("#", "[▶", "[//]")) or not l.strip()]
 p.write_text("\n".join(lines) + "\n")
 EOF
 expect 1 "notes_ratio 하한 미달 검출"   uv run --quiet "$VERIFY" ch1 --workspace "$WS"
@@ -241,7 +249,7 @@ python3 - "$WS" <<'EOF'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]) / "docs" / "ch1-02-deep-dive.md"
 # 링크는 남기되 본문 통합 provenance 만 제거 — 깨진 링크 FAIL 과 섞이지 않게
-p.write_text(p.read_text().replace("<!-- src: notebooks/ch1.ipynb cell.1 -->",
+p.write_text(p.read_text().replace("[//]: # (src: notebooks/ch1.ipynb cell.1)",
                                    "실습 파일은 assets 에서 내려받는다."))
 EOF
 expect 2 "실습 자료 본문 미통합 검출"    uv run --quiet "$VERIFY" ch1 --workspace "$WS"
@@ -467,7 +475,7 @@ nb["cells"][1]["source"] = ("# NOTE: 영상 미등장 — 맥락 기반 작성\n
                             "from l2m_fixture import run_pipeline\nrun_pipeline(stage='align')")
 p.write_text(json.dumps(nb, ensure_ascii=False))
 PYEOF
-expect 1 "HTML 주석만 있는 맥락 셀 검출"       uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+expect 1 "숨김 주석만 있는 맥락 셀 검출"       uv run --quiet "$VERIFY" ch1 --workspace "$WS"
 TOTAL=$((TOTAL + 1))
 set +e; out=$(uv run --quiet "$VERIFY" ch1 --workspace "$WS" 2>&1); set -e
 if grep -q '가시 경고' <<<"$out"; then
@@ -479,8 +487,8 @@ python3 - "$WS" <<'PYEOF'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]) / "docs" / "ch1-02-deep-dive.md"
 p.write_text(p.read_text().replace(
-    "<!-- src: notebooks/ch1.ipynb cell.1 -->",
-    "<!-- src: notebooks/ch1.ipynb cell.1 -->\n> ⚠️ 이 셀은 영상에 등장하지 않아 강의 맥락으로 작성했다."))
+    "[//]: # (src: notebooks/ch1.ipynb cell.1)",
+    "[//]: # (src: notebooks/ch1.ipynb cell.1)\n\n> ⚠️ 이 셀은 영상에 등장하지 않아 강의 맥락으로 작성했다."))
 PYEOF
 expect 0 "독자용 > ⚠️ 블록을 두면 PASS"        uv run --quiet "$VERIFY" ch1 --workspace "$WS"
 
@@ -831,7 +839,7 @@ import sys, pathlib
 p = pathlib.Path(sys.argv[1]) / "build" / "ch1" / "notes.md"
 extra = []
 for t in range(0, 1800, 45):
-    extra.append(f"<!-- src: frame v=1 t={t} -->")
+    extra.append(f"[//]: # (src: frame v=1 t={t})")
     extra.append(f"[▶ {t//60}:{t%60:02d}](https://youtu.be/FIXTURE0001?t={t})")
     extra.append(f"![](assets/frames/ch1/t{t}.jpg)")
 p.write_text(p.read_text() + "\n" + "\n".join(extra) + "\n")
@@ -917,6 +925,201 @@ then
 else
   printf '  \033[1;31m✗\033[0m doc_slug 불일치\n'
   grep -h '"doc_slug"' "$TMP/docslug/build/ch1/manifest.json" "$TMP/docslug_lecture/build/ch1/manifest.json"
+fi
+
+echo "[33] 헤더 자동 앵커 — GFM(github-slugger) 규칙, 한글 유지, 같은 제목은 -1 접미사"
+# docs 는 <a id> 를 넣지 않는다. index·문서 안 링크는 렌더러가 헤더 텍스트로 만드는
+# id 에 걸리므로, merge 가 쓰는 id 와 verify 가 검사하는 id 가 같은 함수에서 나와야 한다.
+TOTAL=$((TOTAL + 1))
+if python3 - "$ROOT" <<'EOF'
+import sys
+sys.path.insert(0, f"{sys.argv[1]}/scripts/lib")
+from l2m import gfm_slug, heading_plain, md_headings
+cases = {
+    "1.1 오프닝": "11-오프닝",
+    "1.17.1 라우터 · 작업 규칙 · 답변 규칙": "1171-라우터--작업-규칙--답변-규칙",  # 하이픈을 합치지 않는다
+    "1.2 Lauren Tan(@poteto)은 누구인가": "12-lauren-tanpoteto은-누구인가",
+    "1.8 실전: 투두앱으로 0~7단계": "18-실전-투두앱으로-07단계",
+    "Foo — Bar": "foo--bar",
+    "snake_case 와 C++ & C#": "snake_case-와-c--c",
+    "🚀 Rocket": "-rocket",
+    "ⓐ 원 문자": "ⓐ-원-문자",
+}
+bad = {k: (gfm_slug(k), v) for k, v in cases.items() if gfm_slug(k) != v}
+# 인라인 마크업은 렌더링된 글자로 (GitHub 은 렌더 결과에서 슬러그를 만든다)
+plain = {"결국 `SKILL.md`": "결국 SKILL.md", "**굵게** _기울임_": "굵게 기울임",
+         "[링크](https://x.y) 뒤": "링크 뒤", "레거시 <!-- v=1 t=0 -->": "레거시"}
+bad |= {k: (heading_plain(k), v) for k, v in plain.items() if heading_plain(k) != v}
+doc = "# 제목\n\n## 예제\n\n```\n## 코드 속 헤더\n```\n\n### 예제\n\n## 예제-1\n\n## 예제 ##\n"
+ids = [h["id"] for h in md_headings(doc)]
+if ids != ["제목", "예제", "예제-1", "예제-1-1", "예제-2"]:
+    bad["dup"] = ids
+print(bad) if bad else None
+sys.exit(1 if bad else 0)
+EOF
+then
+  printf '  \033[1;32m✓\033[0m gfm_slug·heading_plain·md_headings (중복 -1·펜스 속 헤더 제외)\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 헤더 앵커 규칙 불일치\n'
+fi
+fresh anchors
+TOTAL=$((TOTAL + 1))
+set +e; out=$(uv run --quiet "$L2M" anchors "$WS/docs/ch1-02-deep-dive.md" 2>/dev/null); set -e
+if python3 - "$out" <<'EOF'
+import sys, json
+h = json.loads(sys.argv[1])["headings"]
+sys.exit(0 if [(x["id"], x["t"]) for x in h] ==
+         [("ch1--심화", None), ("심화-deep-dive", 700), ("마무리-wrap-up", 1300)] else 1)
+EOF
+then
+  printf '  \033[1;32m✓\033[0m l2m.py anchors: 헤더 id + ▶ 링크에서 읽은 섹션 시간\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m anchors 출력 불일치\n'; echo "$out"
+fi
+expect 0 "slugify --gfm CLI"            bash -c "[[ \"\$(uv run --quiet '$L2M' slugify --gfm '1.17.1 라우터 · 작업 규칙')\" == '1171-라우터--작업-규칙' ]]"
+
+echo "[34] 원시 HTML 노출 → FAIL(2) / 코드·자동 링크는 HTML 이 아니다 / 허용 목록"
+# HTML 을 끈 뷰어(markdown-it html:false)에서 <a id> · <!-- --> 는 &lt;a id=…&gt; 로 보인다.
+fresh rawhtml
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "docs" / "ch1-01-overview.md"
+p.write_text(p.read_text().replace("## 개요 Overview\n", "## 개요 Overview <!-- v=1 t=30 -->\n"))
+EOF
+expect 2 "헤더 끝 기계 앵커 주석 검출"   uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+TOTAL=$((TOTAL + 1))
+set +e; out=$(uv run --quiet "$VERIFY" ch1 --workspace "$WS" 2>&1); set -e
+if grep -q 'FAIL.*원시HTML.*<!-- v=1 t=30 -->' <<<"$out"; then
+  printf '  \033[1;32m✓\033[0m FAIL 원인이 원시HTML (조각 위치 표시)\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 원시HTML 원인 아님\n'; echo "$out"
+fi
+fresh rawhtml2
+printf '\n<a id="x"></a>\n\n본문 줄바꿈<br>태그.\n' >> "$WS/docs/ch1-01-overview.md"
+expect 2 "<a id>·<br> 검출"             uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+fresh notraw
+cat >> "$WS/docs/ch1-01-overview.md" <<'EOF'
+
+원본 영상: <https://youtu.be/FIXTURE0001> · 메일 <someone@example.com> · 부등호 a < b, 5<7.
+
+코드 속 HTML 은 글자 그대로가 의도다: `<a id="x"></a>` 와 `<!-- 주석 -->`, 제네릭 `List<String>`.
+
+```html
+<details><summary>펼치기</summary><!-- 코드 --></details>
+```
+EOF
+expect 0 "자동 링크·인라인 코드·펜스는 오탐 없음" uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+printf '\n<details>\n<summary>긴 출력</summary>\n\n접힌 내용.\n\n</details>\n' >> "$WS/docs/ch1-01-overview.md"
+expect 2 "<details> 는 기본 금지"        uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "course.yaml"
+p.write_text(p.read_text().replace("verify:\n", "verify:\n  allow_html_tags: [details, summary]\n"))
+EOF
+expect 0 "verify.allow_html_tags 로 명시 허용" uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+
+echo "[35] 숨김 주석 [//]: # (…) — 이스케이프 규칙과 노출 검출"
+# 링크 참조 정의의 (…) title 은 괄호를 품을 수 없다. 괄호를 지우면 근거가 바뀌므로
+# 괄호가 있으면 큰따옴표 title "…" 로 쓴다 (안의 " 와 \ 는 백슬래시 이스케이프).
+TOTAL=$((TOTAL + 1))
+if python3 - "$ROOT" <<'EOF'
+import sys
+sys.path.insert(0, f"{sys.argv[1]}/scripts/lib")
+from l2m import hidden_note, parse_hidden_note
+cases = {
+    "src: frame v=1 t=43": '[//]: # (src: frame v=1 t=43)',
+    "src: web https://a.b/c (2026-11-28 확인)": '[//]: # "src: web https://a.b/c (2026-11-28 확인)"',
+    'src: 인용 "따옴표" (괄호)': '[//]: # "src: 인용 \\"따옴표\\" (괄호)"',
+    "src: C:\\path\\(x)": '[//]: # "src: C:\\\\path\\\\(x)"',
+    "src: cell.7 [화면]": '[//]: # (src: cell.7 [화면])',
+}
+bad = {k: hidden_note(k) for k, v in cases.items() if hidden_note(k) != v}
+bad |= {k: parse_hidden_note(hidden_note(k)) for k in cases if parse_hidden_note(hidden_note(k)) != k}
+# 손으로 쓴 다른 유효 형식도 읽는다
+bad |= {k: parse_hidden_note(k) for k, v in {
+    "[//]: # (src: a \\(b\\))": "src: a (b)", "[//]: # 'src: a (b)'": "src: a (b)"}.items()
+    if parse_hidden_note(k) != v}
+if parse_hidden_note("[//]: # (src: a (b))") is not None:
+    bad["unescaped"] = "괄호 안 괄호를 정의로 읽음"
+print(bad) if bad else None
+sys.exit(1 if bad else 0)
+EOF
+then
+  printf '  \033[1;32m✓\033[0m hidden_note ↔ parse_hidden_note 왕복 (괄호→큰따옴표, \\ " 이스케이프)\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 숨김 주석 이스케이프 규칙 불일치\n'
+fi
+fresh notefmt
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "docs" / "ch1-01-overview.md"
+p.write_text(p.read_text().replace("[//]: # (src: slides/ch1.pdf p.1)",
+                                   "[//]: # (src: slides/ch1.pdf p.1 (표지))"))
+EOF
+expect 2 "괄호 안 괄호 — 정의가 깨져 노출" uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+fresh noteglue
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "docs" / "ch1-01-overview.md"
+p.write_text(p.read_text().replace("구성 요소를 설명한다.",
+                                   "구성 요소를 설명한다.\n[//]: # (src: frame v=1 t=40)"))
+EOF
+expect 2 "문단에 빈 줄 없이 붙은 주석 — 노출" uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+TOTAL=$((TOTAL + 1))
+set +e; out=$(uv run --quiet "$VERIFY" ch1 --workspace "$WS" 2>&1); set -e
+if grep -q 'FAIL.*숨김주석.*빈 줄 없이' <<<"$out"; then
+  printf '  \033[1;32m✓\033[0m FAIL 원인이 숨김주석 배치\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 숨김주석 원인 아님\n'; echo "$out"
+fi
+fresh noteok
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "docs" / "ch1-01-overview.md"
+p.write_text(p.read_text().replace(
+    "구성 요소를 설명한다.",
+    "구성 요소를 설명한다.\n\n[//]: # \"src: web https://example.com (2026-11-28 확인)\"\n[//]: # (불일치: 자료 구버전)"))
+EOF
+expect 0 "큰따옴표 title·연속 주석은 PASS" uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+
+echo "[36] 문서 안 앵커 링크 — 헤더 자동 앵커에 없는 #앵커 → FAIL(2)"
+fresh frag
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "docs" / "index.md"
+p.write_text(p.read_text().replace("#심화-deep-dive", "#deep-dive"))  # 옛 고정 슬러그 = <a id> 가 있어야 동작
+EOF
+expect 2 "index 의 옛 슬러그 앵커 검출"  uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+fresh frag2
+printf '\n같은 문서 [위로](#ch1--개요) · [없는 곳](#nowhere)\n' >> "$WS/docs/ch1-01-overview.md"
+expect 2 "같은 문서의 없는 #앵커 검출"   uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+fresh frag3
+printf '\n[위로](#ch1--개요) · [심화](ch1-02-deep-dive.md#%%EC%%8B%%AC%%ED%%99%%94-deep-dive)\n' >> "$WS/docs/ch1-01-overview.md"
+expect 0 "유효한 #앵커 (퍼센트 인코딩 포함) PASS" uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+
+echo "[38] sections-sync — 새 형식(▶ 링크)·레거시(헤더 끝 주석)·숨김 앵커 모두 섹션 시간으로"
+fresh secsync
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "build" / "ch1" / "notes.md"
+t = p.read_text()
+t = t.replace("## 개요 Overview\n", "## 개요 Overview <!-- v=1 t=30 -->\n")            # 레거시
+t = t.replace("## 마무리 Wrap Up\n", "## 마무리 Wrap Up\n[//]: # (v=1 t=1302)\n")      # 숨김 앵커 우선
+p.write_text(t + "\n```\n## 코드 속 헤더\n[▶ 0:01](https://youtu.be/FIXTURE0001?t=1)\n```\n")
+EOF
+uv run --quiet "$L2M" -C "$WS" sections-sync ch1 >/dev/null
+TOTAL=$((TOTAL + 1))
+if python3 - "$WS" <<'EOF'
+import sys, json, pathlib
+m = json.loads((pathlib.Path(sys.argv[1]) / "build" / "ch1" / "manifest.json").read_text())
+got = [(s["slug"], s["title"], s["t"]) for s in m["sections"]]
+sys.exit(0 if got == [("overview", "개요 Overview", 30), ("deep-dive", "심화 Deep Dive", 700),
+                      ("wrap-up", "마무리 Wrap Up", 1302)] else (print(got) or 1))
+EOF
+then
+  printf '  \033[1;32m✓\033[0m 섹션 시간·고정 슬러그 유지 (펜스 속 헤더 제외)\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m sections-sync 결과 불일치\n'
 fi
 
 echo
