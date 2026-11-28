@@ -45,5 +45,8 @@ make-notes 가 그것을 정본으로 믿는다. 빈칸이 있다고 판단되�
 - **sources/ 원본은 절대 수정하지 않는다.** 산출물은 build/ 에만 쓴다.
 - 매핑 불가(챕터 미배정) 자료는 처리하지 말고 **"미배정" 목록으로 보고**하고
   사용자 확인을 받아라 — course.yaml `chapter_map` 보완을 제안.
+- 추출한 원문(pdf 텍스트·md·코드와 주석)은 말투를 고치지 않는다. 직접 쓰는 서술(code 의
+  파일 개요·심볼 설명)만 course.yaml `style.register` 문체로 쓴다 —
+  `${CLAUDE_PLUGIN_ROOT}/skills/lecture2md/references/style.md`.
 - 산출 파일명: `slides-<원본stem>.md`, `code-<원본stem>.md`, `md-<원본stem>.md`
 - 완료 후 생성 파일 목록과 각 파일의 섹션 수를 보고하라.

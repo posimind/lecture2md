@@ -16,6 +16,7 @@ slide_timeline + `ingested/*.md`(정규화된 참조·완성 실습 자료)를 �
 ```bash
 uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" validate
 uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" get content_type
+uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" get style.register
 uv run "${CLAUDE_PLUGIN_ROOT}/scripts/transcript_qa.py" $ARGUMENTS
 ```
 
@@ -120,6 +121,13 @@ manifest 가 없으면 중단하고 전처리(`preprocess.sh`)를 안내하라.
 지시 문서들은 소스 파일이라 하드 랩되어 있지만, **notes.md 의 서식 본보기가
 아니다.** 하드 랩은 merge 이후 `verify_checks.py` 의 `하드랩` 검사에서 FAIL 로
 잡히므로, notes 단계에서부터 이어 쓰는 것이 정답이다.
+
+## 문체 (필수)
+
+본문 서술은 course.yaml `style.register` 문체로 쓴다 (기본 `polite` = **합니다체**).
+무엇을 바꾸고 무엇을 그대로 두는지(따옴표 인용·코드·헤더·표/목록의 명사형 조각)는
+`${CLAUDE_PLUGIN_ROOT}/skills/lecture2md/references/style.md` 가 정본이다 — 쓰기
+전에 읽고 따르라. 지시 문서들의 한다체는 산출물 문체의 본보기가 아니다.
 
 ## 완료 보고
 

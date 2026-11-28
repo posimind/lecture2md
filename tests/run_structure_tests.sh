@@ -57,6 +57,86 @@ else
   printf '  \033[1;31m✗\033[0m sections-sync 슬러그 고정 실패\n'
 fi
 
+# 문체(style.register): 기본은 polite(합니다체). fixture 는 한다체 문서라 plain 을 선언한다.
+TOTAL=$((TOTAL + 1))
+fresh register
+python3 - "$WS" <<'EOF'
+import sys, pathlib, re
+p = pathlib.Path(sys.argv[1]) / "course.yaml"
+p.write_text(re.sub(r"(?m)^style:\n  register: .*\n", "", p.read_text()))
+EOF
+reg_default="$(uv run --quiet "$L2M" -C "$WS" get style.register)"
+printf 'style:\n  register: casual\n' >> "$WS/course.yaml"
+set +e; uv run --quiet "$L2M" -C "$WS" validate >/dev/null 2>&1; reg_bad=$?; set -e
+if [[ "$reg_default" == "polite" && "$reg_bad" != 0 ]]; then
+  printf '  \033[1;32m✓\033[0m style.register 기본 polite, 허용 밖 값은 validate 실패\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m style.register 기본값/검증 불일치 (기본=%s, 잘못된 값 exit=%s)\n' "$reg_default" "$reg_bad"
+fi
+python3 - "$WS" <<'EOF'
+import sys, pathlib, re
+ws = pathlib.Path(sys.argv[1])
+p = ws / "course.yaml"
+p.write_text(re.sub(r"(?m)^style:\n  register: casual\n", "", p.read_text()))
+# 한다체 문단 하나를 더해 fixture 문장 수에 기대지 않게 한다
+d = sorted((ws / "docs").glob("ch1-01-*.md"))[0]
+d.write_text(d.read_text() + "\n정렬 단계는 프레임을 슬라이드에 맞춘다. 실패하면 폴백이 동작한다. 결과는 manifest 에 남는다.\n")
+EOF
+expect 1 "polite 인데 한다체 문서 → 문체 REVIEW(1)" uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+TOTAL=$((TOTAL + 1))
+if grep -q '\[문체\]' "$WS/build/logs/review-ch1.md"; then
+  printf '  \033[1;32m✓\033[0m 문체 REVIEW 가 review 로그에 누적\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 문체 REVIEW 누락\n'
+fi
+TOTAL=$((TOTAL + 1))
+# 어미 분류 단위 검사: 인용·코드·헤더·표·인용 블록·발언자 줄·숨김 주석의 한다체는
+# 세지 않고, "아니다" 는 한다체, "아닙니다" 는 합니다체다 (실측 문서에서 나온 오분류).
+if python3 - <<EOF
+import sys
+sys.path.insert(0, "$ROOT/scripts")
+from verify_checks import register_sentences as rs
+polite = '''## 3단계 기능 추가
+[▶ 10:00](https://youtu.be/VIDEO_ID?t=600)
+
+화자는 "버그는 재현부터 한다." 라고 말합니다. 검증 스킬이 앱을 직접 띄웁니다.
+
+[//]: # (메모: 이 줄은 독자에게 보이지 않는다.)
+
+\`\`\`console
+RESULT persist: PASS. 통과했다.
+\`\`\`
+| 단계 | 내용 |
+|---|---|
+| 재현 | 실패를 먼저 본다. |
+> 원문: 소프트웨어 공장이 아니라 주방이다.
+**Lauren Tan**: 하나를 믿기 전에 백 개를 돌리면 안 된다.
+- 재현 → 수정 → 재확인
+- 이 규칙은 코드가 아니라 문장입니다.
+결론은 단순합니다. 자동화는 맨 마지막이 아닙니다.
+'''
+got = rs(polite)
+plain = [w for _, r, w in rs("이건 회사가 아니다. 앱을 띄운다. 확인합니다.") if r == "plain"]
+sys.exit(0 if got and all(r == "polite" for _, r, _ in got) and len(got) == 5
+         and plain == ["아니다", "띄운다"] else 1)
+EOF
+then
+  printf '  \033[1;32m✓\033[0m 문체 어미 분류: 인용·코드·표·인용 블록 제외, 아니다/아닙니다 구분\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 문체 어미 분류 오류\n'
+fi
+TOTAL=$((TOTAL + 1))
+# 문체 규칙은 references/style.md 한 곳 — 본문을 쓰거나 검사하는 커맨드는 모두 그 문서를 가리킨다
+miss=""
+for c in make-notes merge add-frames ingest verify; do
+  grep -q 'references/style.md' "$ROOT/commands/$c.md" || miss="$miss $c"
+done
+if [[ -z "$miss" ]]; then
+  printf '  \033[1;32m✓\033[0m 본문을 쓰는 커맨드가 모두 references/style.md 를 참조\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m style.md 참조 누락:%s\n' "$miss"
+fi
+
 echo "[3] 원본불변 위반 → FAIL(2)"
 fresh tamper
 echo "tampered" >> "$WS/sources/notebooks/ch1.ipynb"

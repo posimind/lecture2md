@@ -83,6 +83,8 @@ materials:
     map: by_filename
 output:
   split: section
+style:
+  register: plain   # fixture 문서는 한다체 — polite(기본) 경로는 문체 테스트가 따로 본다
 verify:
   notes_ratio: [0.5, 0.7]
   coverage_bucket_min: 5
