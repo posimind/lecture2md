@@ -30,6 +30,7 @@
   l2m.py sections-sync <chN> [--notes P] # notes.md 헤더 → manifest sections 동기화
   l2m.py notes-ratio <chN>                # 노트 분량 (마크업 제외 본문 / 전사) — 측정 정본
   l2m.py anchors <md...>                 # 헤더 목록 + GFM 자동 앵커 id + 섹션 시간 (index·링크 작성용)
+  l2m.py index-policy                    # docs/index.md 를 만들지 (output.index: auto = 챕터 문서 2개 이상)
   l2m.py migrate-html [--dry-run] [--diff]  # docs/ 의 원시 HTML 을 새 형식으로 (멱등, 백업)
   l2m.py slugify [--gfm] <text>          # 파일명·manifest 고정 슬러그 / --gfm: 헤더 앵커
 """
@@ -172,7 +173,15 @@ def load_course(ws: Path) -> dict:
     out.setdefault("split", "chapter")
     out.setdefault("max_chars_per_file", 60000)
     out.setdefault("filename", "{ch}-{nn}-{slug}.md")
-    out.setdefault("index", True)
+    # index: auto(기본) — 챕터 문서가 2개 이상일 때만 docs/index.md 를 만든다. 문서가
+    # 하나뿐인 강좌(짧은 콘텐츠 영상)에 목차 파일을 따로 두면 링크 하나짜리 페이지를
+    # 한 번 더 거쳐야 한다. true/false 를 명시하면 그 값. 판정은 index_policy().
+    idx = out.setdefault("index", "auto")
+    if isinstance(idx, str) and idx.strip().lower() in ("auto", "true", "false"):
+        idx = {"auto": "auto", "true": True, "false": False}[idx.strip().lower()]
+    if idx != "auto" and not isinstance(idx, bool):
+        raise CourseError(f"output.index={out['index']!r} (auto|true|false)")
+    out["index"] = idx
     out.setdefault("toc_depth", 2)
     out.setdefault("frame_images", "diagrams")
     if out["split"] not in ("chapter", "section"):
@@ -783,6 +792,38 @@ def doc_files(course: dict, ch: str) -> list[Path]:
     glob = (pattern.replace("{ch}", ch).replace("{nn}", "[0-9]*")
                    .replace("{slug}", "*").replace("{{", "{").replace("}}", "}"))
     return sorted(docs.glob(glob))
+
+
+def chapter_ids(course: dict) -> list[str] | None:
+    """확정된 챕터 id 목록 (build/chapters.json) — 없으면 None."""
+    cp = Path(course["paths"]["build"]) / "chapters.json"
+    try:
+        return [c["id"] for c in json.loads(cp.read_text(encoding="utf-8"))["chapters"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def index_policy(course: dict) -> dict:
+    """docs/index.md 를 만들지 — merge 와 verify 가 공유하는 판정.
+
+    output.index 가 true/false 면 그 값. auto 면 챕터 문서가 2개 이상일 때만:
+    챕터가 2개 이상이거나(아직 merge 안 된 챕터도 문서가 될 것이므로), 이미 만들어진
+    챕터 문서가 2개 이상(한 챕터가 크기로 분할)일 때.
+    """
+    mode = course["output"].get("index", "auto")
+    ids = chapter_ids(course)
+    if ids:
+        docs = sorted({f for ch in ids for f in doc_files(course, ch)})
+    else:
+        docs = doc_files(course, "ch*")
+    res = {"mode": "explicit" if isinstance(mode, bool) else "auto",
+           "chapters": len(ids) if ids is not None else None,
+           "docs": [f.name for f in docs]}
+    if isinstance(mode, bool):
+        res["index"] = mode
+    else:
+        res["index"] = len(ids or []) >= 2 or len(docs) >= 2
+    return res
 
 
 def stage_check(ws: Path, course: dict, ch: str, cmd: str) -> dict:
@@ -2459,6 +2500,9 @@ def main(argv=None):
     p = sub.add_parser("anchors", help="헤더 목록 + GFM 자동 앵커 id (index·문서 안 링크는 이 id 로)")
     p.add_argument("paths", nargs="+")
 
+    sub.add_parser("index-policy",
+                   help="docs/index.md 를 만들지 — output.index (auto: 챕터 문서 2개 이상일 때만)")
+
     p = sub.add_parser("migrate-html",
                        help="docs/ 의 원시 HTML(<a id>·<!-- -->)을 새 형식으로 — 멱등, 백업 후 쓰기")
     p.add_argument("--dry-run", action="store_true", help="쓰지 않고 바뀔 내용만 보고")
@@ -2666,6 +2710,8 @@ def main(argv=None):
             emit(sections_sync(ws, course, args.ch, Path(args.notes) if args.notes else None))
         except CourseError as e:
             die(str(e))
+    elif args.cmd == "index-policy":
+        emit(index_policy(course))
     elif args.cmd == "migrate-html":
         import difflib
         try:

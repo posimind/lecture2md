@@ -45,6 +45,7 @@ from l2m import (  # noqa: E402
     heading_ids,
     hidden_note_problems,
     ignore_ranges,
+    index_policy,
     iter_files,
     load_course,
     norm_text,
@@ -129,20 +130,51 @@ def check_sources(rep: Report, course: dict):
 
 # ── 검사 2: 분할 무결성 ─────────────────────────────────────────────────
 
-def check_split(rep: Report, course: dict, ch: str, files: list[Path]):
+NOTICE_KEY = "재배포"   # 저작권 고지 (§10.4) — "재배포를 금지합니다" 류 문구의 핵심어
+
+
+def doc_head(text: str) -> str:
+    """머리말 = 첫 H2 앞까지 (펜스 밖 기준)."""
+    lines = text.splitlines()
+    mask = fence_mask(lines)
+    for i, ln in enumerate(lines):
+        h = None if mask[i] else atx_heading(ln)
+        if h and h[0] >= 2:
+            return "\n".join(lines[:i])
+    return text
+
+
+def check_split(rep: Report, course: dict, ch: str, files: list[Path], manifest: dict):
     docs = Path(course["paths"]["docs"])
     index = docs / "index.md"
     if not files:
         rep.fail("분할무결성", f"{ch} 산출 문서가 없습니다 ({docs})")
         return
-    if course["output"].get("index", True):
+    policy = index_policy(course)
+    why = ("output.index: " + str(course["output"].get("index")).lower() if policy["mode"] == "explicit"
+           else f"auto — 챕터 {policy['chapters']}개·챕터 문서 {len(policy['docs'])}개")
+    if policy["index"]:
         if not index.exists():
-            rep.fail("분할무결성", "docs/index.md 없음")
+            rep.fail("분할무결성", f"docs/index.md 없음 ({why})")
         else:
             idx_text = index.read_text(encoding="utf-8")
             for f in files:
                 if f.name not in idx_text:
                     rep.fail("분할무결성", f"index.md 에 누락: {f.name}")
+            if NOTICE_KEY not in idx_text:
+                rep.review("분할무결성", "index.md 에 재배포 금지 고지 없음")
+    else:
+        # 목차 파일이 없으면 index 에 있던 고지·원본 영상 링크는 각 문서 머리말이 맡는다
+        if index.exists():
+            rep.review("분할무결성", f"index 를 만들지 않는 강좌인데({why}) docs/index.md 가 남아 있음 "
+                                    f"— 지우거나 output.index: true")
+        vids = set(video_ids(course, [manifest] if manifest else []).values())
+        for f in files:
+            head = doc_head(f.read_text(encoding="utf-8"))
+            if NOTICE_KEY not in head:
+                rep.review("분할무결성", f"{f.name}: index 가 없는데({why}) 머리말에 재배포 금지 고지 없음")
+            if vids and not any(v in head for v in vids):
+                rep.review("분할무결성", f"{f.name}: index 가 없는데({why}) 머리말에 원본 영상 링크 없음")
 
     # 과분할: split=chapter 인데 크기 이유 없이 여러 파일로 쪼갠 경우
     split = course["output"].get("split", "chapter")
@@ -160,7 +192,7 @@ def check_split(rep: Report, course: dict, ch: str, files: list[Path]):
     for f in files:
         text = f.read_text(encoding="utf-8")
         head = "\n".join(text.splitlines()[:5])
-        if "(index.md)" not in head:
+        if policy["index"] and "(index.md)" not in head:
             rep.review("분할무결성", f"{f.name}: 상단 index 링크 없음")
         # 모든 상대 링크 검사 (외부 URL·순수 앵커 제외)
         for m in MD_LINK_RE.finditer(text):
@@ -735,7 +767,7 @@ def main():
     files = ch_doc_files(course, ch)
 
     check_sources(rep, course)
-    check_split(rep, course, ch, files)
+    check_split(rep, course, ch, files, manifest)
     header_ts = check_anchors(rep, course, ch, files, manifest) or []
     check_provenance(rep, course, ch, files)
     check_transcript(rep, course, ch, manifest)

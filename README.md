@@ -205,7 +205,7 @@ build/
 > /lecture2md:fill-materials ch1  # 빈칸 실습 채우기 → practice_filled.* + ingested/*.md
 > /lecture2md:make-notes ch1      # 상세 강의 노트   → build/ch1/notes.md
 >                                 #   (fill 자료 없으면 자동 스킵)
-> /lecture2md:merge ch1           # 3원 병합         → docs/ch1-01-슬러그.md + index.md
+> /lecture2md:merge ch1           # 3원 병합         → docs/ch1-01-슬러그.md (+ 문서가 2개 이상이면 index.md)
 > /lecture2md:verify ch1          # 결정론 검사 + LLM 의미 검사
 ```
 
@@ -216,7 +216,7 @@ build/
 | ingest | `build/ch1/ingested/*.md` (출처 숨김 주석 포함) | 미배정 자료 보고 여부 |
 | fill-materials | `build/ch1/practice_filled.ipynb` + `ingested/notebook-*.md` | 영상 근거 주석, 정규화 md 생성 여부 |
 | make-notes | `build/ch1/notes.md` + manifest `sections` 슬러그 고정 | `l2m.py notes-ratio ch1` 범위(강의 0.5~0.7 · talk 0.4~0.75), 프레임 이미지 채택 목록 |
-| merge | `docs/ch1-*.md`, `docs/index.md`, `docs/assets/` | 챕터당 1파일 여부·네비게이션 링크·하드 랩 없음·원시 HTML 없음 |
+| merge | `docs/ch1-*.md`, `docs/index.md`(문서 2개 이상일 때), `docs/assets/` | 챕터당 1파일 여부·네비게이션 링크·하드 랩 없음·원시 HTML 없음 |
 | verify | `build/logs/verify-ch1.json`, `review-ch1.md` | **exit 0 PASS / 1 REVIEW / 2 FAIL** |
 
 파일럿 결과를 보고 course.yaml(분량·모델 라우팅)과 규칙을 보정한 뒤 배치로
@@ -261,7 +261,7 @@ bash /path/to/lecture2md/scripts/run_batch.sh ch2 ch7        # [--yes: 프롬프
   ```
   앵커(t)와 프레임(t)이 같은 타임라인을 쓰므로 정확한 섹션에 삽입되고,
   notes.md 에도 미러링되어 이후 merge 재실행에도 유실되지 않는다.
-- index.md 목차·저작권 고지 확인 후 docs/ 를 납품(개인 학습용 내부 보관 한정).
+- index.md 목차·저작권 고지(문서가 하나라 index 가 없으면 문서 머리말의 고지·원본 영상 링크) 확인 후 docs/ 를 납품(개인 학습용 내부 보관 한정).
 
 ---
 
@@ -274,7 +274,8 @@ bash /path/to/lecture2md/scripts/run_batch.sh ch2 ch7        # [--yes: 프롬프
 | 1단 검사 | 내용 | 위반 시 |
 |---|---|---|
 | 원본불변 | sources/ 해시가 스냅샷과 동일 | FAIL |
-| 분할무결성 | prev/next/index 링크, 깨진 상대 링크, 대상 문서의 헤더 자동 앵커에 없는 `#앵커` 링크, 챕터당 1파일(과분할) | FAIL |
+| 분할무결성 | prev/next/index 링크, 깨진 상대 링크, 대상 문서의 헤더 자동 앵커에 없는 `#앵커` 링크, 챕터당 1파일(과분할), index 가 필요한데 없음 | FAIL |
+| 분할무결성(고지) | index.md 의 재배포 금지 고지 / index 를 만들지 않는 강좌면 각 문서 머리말의 고지·원본 영상 링크, 남아 있는 index.md | REVIEW |
 | 앵커형식 | 섹션 헤더 아래 ▶ 링크(·`[//]: # (v= t=)`) 문법, 영상 ID ↔ course.yaml videos, 시간 단조성, ▶ 링크 ID·t 일치 | FAIL/REVIEW |
 | provenance | 통합 블록의 출처 숨김 주석(`[//]: # (src: …)`, 이전 형식 `<!-- src: -->` 도 읽음), ingested 반영 여부 | REVIEW |
 | 전사품질 | 밀도·고유율·반복 점유율 (whisper 환각 검출) | FAIL |
