@@ -778,7 +778,7 @@ else
   printf '  \033[1;31m✗\033[0m 단일 챕터 제목/마크 불일치\n'; cat "$WS/build/chapters.json"
 fi
 
-echo "[29] 프레임 트리아지가 코드 강의를 망가뜨리지 않는다 (기존 경로 회귀)"
+echo "[29] 프레임 트리아지가 코드 강의·시연 화면을 버리지 않는다 + 선별 기준 단일 정본"
 fresh codeframes
 # 코드 강의의 두 전형: (A) 타이핑하며 코드가 쌓임 (B) 같은 코드 화면이 챕터의 대부분
 # 둘 다 앞선 코드 줄이 여러 프레임에 걸쳐 나타난다 — 이것을 워터마크로 오인하면
@@ -827,6 +827,74 @@ then
   printf '  \033[1;32m✓\033[0m frame_kind 불변식: 코드 화면은 footage 로 내려가지 않음\n'; PASS=$((PASS + 1))
 else
   printf '  \033[1;31m✗\033[0m frame_kind 불변식 위반\n'
+fi
+
+# 시연 화면(에이전트 진행·검증 출력·결과 UI)도 footage 로 내려가면 안 된다 — 이미지
+# 선별 기준 B(references/frames.md)의 후보가 열람 전에 사라진다. pstack 실측 화면의
+# OCR 을 본뜬다: 채널 워터마크는 매 프레임, 터미널 크롬은 시연 프레임 절반 이상(상시
+# 표시로 걸러짐), 화자가 에이전트 메시지를 소리 내어 읽는 구간(화면 자막으로 걸러짐).
+fresh demoframes
+python3 - "$WS" <<'EOF'
+import sys, json, pathlib
+ch = pathlib.Path(sys.argv[1]) / "build" / "ch1"
+(ch / "frames_ocr").mkdir(parents=True, exist_ok=True)
+WM = ["김플립"]
+CHROME = ["auto mode on", "esc to interrupt"]
+screens = {   # t: (화면 OCR 줄, 그 시점 내레이션 = 화면 자막)
+    100: ([], "이분 요즘 자꾸 알고리즘에 뜨는데 누굴까요"),
+    200: (CHROME + ["/pstack:create-verification-skill", "Running 2 shell commands…",
+                    "cat .gitignore index.html app.js"], "사람이 아니라 저장소를 인터뷰합니다"),
+    300: (CHROME + ["Update Todos", "☒ how 로 바뀔 부분 파악하기", "☒ architect 로 설계부터",
+                    "☐ 처리량 점검을 할 일 네 개로 적기", "☐ 실제 화면에서 확인하기", "☐ PR 열기"],
+          "그다음 병렬로 나눌 수 있는지 점검을 합니다"),
+    400: ([], "숫자보다 중요한 건 이 사람이 어떤 방식으로 일하느냐입니다"),
+    500: (CHROME + ["Bash(node .claude/skills/verify-todo/scripts/drive.mjs persist)",
+                    "PASS 새로고침 뒤 항목 1개 유지", "PASS 새로고침 뒤 체크 상태 유지",
+                    "RESULT persist: PASS"], "아마 될 거예요는 통과가 아니죠"),
+    600: (["127.0.0.1:4317", "할 일", "할 일을 입력하세요", "연도. 월. 일.", "추가",
+           "마감 없음", "지난 마감 2026-10-21"], "이게 생기면 고쳐줘만 해도"),
+    700: (["자동화"], "그런데 이건 맨 마지막에 해야 되는 거예요"),
+    800: (CHROME + ["같은 서버와 같은 여정으로 다시 돌렸습니다", "RESULT toggle: PASS"],
+          "같은 서버와 같은 여정으로 다시 돌렸습니다"),
+    900: ([], "한 사람의 일하는 방식을 담은 겁니다"),
+    1000: (CHROME + ["Update(app.js)", "Updated app.js with 1 addition and 3 removals",
+                     "- todos.push({ id: Date.now(), title, done: false });",
+                     "+ dispatch({ type: \"add\", todo });"], "매번 아까 못 박은 테스트가 통과하는지 봅니다"),
+}
+frames = [{"file": f"frames/{i:04d}.jpg", "t": t} for i, t in enumerate(screens, 1)]
+(ch / "frames.json").write_text(json.dumps(frames))
+for i, (t, (lines, said)) in enumerate(screens.items(), 1):
+    (ch / "frames_ocr" / f"{i:04d}.txt").write_text(
+        "\n".join(WM + lines + [said]) + "\n", encoding="utf-8")
+(ch / "transcript.txt").write_text(
+    "".join(f"[{t}] {said}\n" for t, (_, said) in screens.items()), encoding="utf-8")
+EOF
+expect 0 "manifest 생성"                uv run --quiet "$ROOT/scripts/build_manifest.py" ch1 --workspace "$WS"
+TOTAL=$((TOTAL + 1))
+if python3 - "$WS" <<'EOF'
+import sys, json, pathlib
+m = json.loads((pathlib.Path(sys.argv[1]) / "build" / "ch1" / "manifest.json").read_text())
+footage = sorted(f["t"] for f in m["frames"] if f["kind"] == "footage")
+# 말하는 사람·b롤(워터마크+자막뿐, 라벨 하나짜리 그림)만 footage, 시연 화면 6장은 남는다
+sys.exit(0 if footage == [100, 400, 700, 900] else 1)
+EOF
+then
+  printf '  \033[1;32m✓\033[0m 시연 화면(에이전트 진행·검증 PASS·결과 UI·diff)은 footage 로 내려가지 않음\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 시연 화면이 footage 로 버려짐\n'
+  python3 -c "import json;m=json.load(open('$WS/build/ch1/manifest.json'));print([(f['t'],f['kind']) for f in m['frames']])"
+fi
+TOTAL=$((TOTAL + 1))
+# 선별 기준은 references/frames.md 한 곳에만 둔다 — 이미지를 고르는 커맨드는 그 문서를
+# 가리킨다. 두 곳에 적혀 있으면 한쪽만 고쳐진다(add-frames 가 make-notes 에 없는
+# "불릿 슬라이드 제외" 를 따로 갖던 전례).
+defs="$(grep -rlE '^### [AB]\. ' "$ROOT/commands" "$ROOT/skills" | sed "s|$ROOT/||" | sort -u)"
+if [[ "$defs" == "skills/lecture2md/references/frames.md" ]] \
+   && grep -q 'references/frames.md' "$ROOT/commands/make-notes.md" \
+   && grep -q 'references/frames.md' "$ROOT/commands/add-frames.md"; then
+  printf '  \033[1;32m✓\033[0m 이미지 선별 기준은 frames.md 한 곳 — make-notes·add-frames 가 참조\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 선별 기준이 여러 곳에 정의되었거나 참조가 빠짐: %s\n' "$defs"
 fi
 
 echo "[30] notes_ratio 는 마크업을 세지 않는다 (근거 표기가 분량 상한을 밀어 올리지 않게)"

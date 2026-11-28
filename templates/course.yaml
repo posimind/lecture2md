@@ -105,7 +105,10 @@ output:
                                # auto: 챕터 문서가 2개 이상일 때만 만든다 — 문서가 하나면
                                # 고지·원본 영상 링크를 문서 머리말에 둔다. true/false 로 고정 가능.
   toc_depth: 2
-  frame_images: diagrams       # 다이어그램·판서만 이미지, 코드는 텍스트 (§10.3)
+  frame_images: diagrams       # diagrams: 시각 구조(다이어그램·도표·판서) + 시연 과정·결과
+                               #   화면만 이미지, 코드·출력은 텍스트로 전사 (§10.3)
+                               # all: + 불릿 텍스트 슬라이드 · none: 이미지 생략
+                               # 기준: <plugin>/skills/lecture2md/references/frames.md
 
 # ── 모델 라우팅 (ch1 파일럿 실측 후 조정) ────────────────────────────
 models:

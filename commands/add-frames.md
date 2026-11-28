@@ -23,15 +23,15 @@ uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" get output.frame_images
 
 ## 절차
 
-1. **후보 선별**: manifest `frames[].kind` 로 1차 분류 (전처리가 기록) —
-   `code` 제외(코드 화면), `slide` 제외(pdf 정본이 이미 병합됨),
-   `footage` 제외(화면 고유 텍스트가 없는 영상 장면 — 말하는 사람·b롤),
-   **`unknown` 만 후보**. 후보는 OCR 텍스트로 추린 뒤 Read 도구로 열어
-   확인한다 (전 프레임 열람 금지).
-2. **채택 기준** (make-notes 4번 단계와 동일): 산문만으로 전달이 손실되는
-   시각 구조 — 도표, UML, 아키텍처 다이어그램, 비교표, 판서, 정리 슬라이드.
-   같은 슬라이드의 유사 프레임은 대표 1장. 불릿 텍스트뿐인 슬라이드는
-   이미 산문으로 서술돼 있으므로 제외 (`frame_images: all` 이면 포함).
+1. **후보 선별·채택**: make-notes 와 같은 기준 —
+   `${CLAUDE_PLUGIN_ROOT}/skills/lecture2md/references/frames.md` 를 읽고
+   따른다 (kind·OCR 로 후보 좁히기 → 열람 → A 시각 구조 / B 시연의 작업
+   과정·결과 화면 → 같은 상태는 한 장). 이미 문서에 있는 이미지(`assets/frames/
+   chN/t<초>.jpg` 링크)와 같은 상태의 프레임은 다시 넣지 않는다.
+2. **본문 확인**: 채택한 프레임이 들어갈 섹션이 그 화면의 내용(명령·출력·코드)을
+   이미 텍스트로 서술하고 있는지 본다. 이미지는 그 서술을 대신하지 않고 곁에
+   붙는다 — 문단을 새로 쓰지 말고, 캡션이 "무엇을 하는 단계이고 화면에서 무엇을
+   봐야 하는지" 를 말하게 한다.
 3. **삽입**: 프레임 t 가 속하는 섹션(해당 앵커 t ≤ frame.t < 다음 앵커 t)의
    docs 파일을 찾아, 섹션 안에서 해당 내용을 다루는 문단 근처에 삽입:
    ```markdown
@@ -51,4 +51,5 @@ uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" get output.frame_images
 
 ## 완료 보고
 
-후보 수 / 열람 수 / 채택 수 / 삽입 파일 목록 / verify 결과를 보고하라.
+후보 수 / 열람 수 / 채택 수(A·B 별) / 채택 목록(t · 기준 · 한 줄 사유) /
+삽입 파일 목록 / verify 결과를 보고하라.
