@@ -146,8 +146,10 @@ uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" fill-audit $ARGUMENTS
   (스켈레톤 코드 자료는 `code-<원본stem>.md`)
 - 변환 규칙은 `${CLAUDE_PLUGIN_ROOT}/skills/lecture2md/references/ingest-formats.md`
   의 notebook / code 절을 그대로 따른다.
-- provenance 는 **원본 기준**으로 남긴다: `<!-- src: notebooks/ch1.ipynb cell.7 -->`
-  (영상 근거 타임스탬프는 셀 안 주석으로 이미 남아 있다).
+- provenance 는 **원본 기준**으로 남긴다: `[//]: # (src: notebooks/ch1.ipynb cell.7)`
+  (영상 근거 타임스탬프는 셀 안 주석으로 이미 남아 있다). 셀 안의
+  `# <!-- v=1 t=… -->` 근거 표식은 코드 주석이라 그대로 두되, md 산문 쪽에는
+  원시 HTML 을 쓰지 않는다.
 - 근거 표식 주석은 코드 블록 안에 **그대로 남긴다** — merge 가 이를 읽어 독자용
   `> ⚠️` 경고로 바꾸고 기계 앵커 줄만 걷어낸다. `no-video` 셀은 내보내지 않는다.
 - 빈칸이 아니었던 셀도 함께 내보낸다 — 문서에는 완성된 실습 전체가 필요하다.

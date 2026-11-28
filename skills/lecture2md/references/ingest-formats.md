@@ -1,7 +1,10 @@
 # /ingest — kind 별 정규화 규칙
 
 산출물: `build/chN/ingested/<kind>-<원본stem>.md`. 공통 원칙:
-sources/ 불변, 모든 블록에 `<!-- src: ... -->`, NFC 정규화.
+sources/ 불변, 모든 블록에 출처 숨김 주석 `[//]: # (src: ...)`, NFC 정규화.
+숨김 주석은 빈 줄로 분리된 독립 줄 (헤더 바로 아래 줄은 예외적으로 붙여도 된다),
+괄호가 들어가면 큰따옴표 `[//]: # "src: … (…)"` — SKILL.md §숨김 주석 규칙.
+원시 HTML(`<!-- -->`)은 쓰지 않는다: merge 가 블록을 그대로 옮기면 docs 에 남는다.
 
 ## pdf (강의 슬라이드)
 
@@ -14,14 +17,16 @@ sources/ 불변, 모든 블록에 `<!-- src: ... -->`, NFC 정규화.
 4. **다이어그램·그림 위주 페이지**: 텍스트 강제 변환 금지. 해당 페이지를
    이미지로 렌더링해 `{{paths.assets}}/slides/<stem>-p<NN>.png` 저장 후
    `![...](assets/...)` 링크. 캡션에 페이지 번호.
-5. 페이지 블록마다: `<!-- src: slides/ch1.pdf p.12 -->`
+5. 페이지 블록마다: `[//]: # (src: slides/ch1.pdf p.12)`
 
 ## code (cpp / hpp / rs / py / js ...)
 
 구성 순서 (영상↔코드 매칭을 위해 심볼명을 헤더로 노출):
 
 ```markdown
-# code-samples-ipc  <!-- src: samples/ipc/client.cpp -->
+# code-samples-ipc
+[//]: # (src: samples/ipc/client.cpp)
+
 ## 파일 개요
 <이 파일의 역할, 빌드/실행 방법(env_manifest 참고)>
 ## 심볼: SomeIpClient::Connect
@@ -34,14 +39,15 @@ sources/ 불변, 모든 블록에 `<!-- src: ... -->`, NFC 정규화.
 
 ## md (강사 제공 보조 문서)
 
-내용 변환 없이 통과. 최상단에 provenance 주석만 추가:
-`<!-- src: notes/setup-guide.md -->`. 챕터 매핑만 확인.
+내용 변환 없이 통과. 최상단에 provenance 숨김 주석만 추가:
+`[//]: # (src: notes/setup-guide.md)`. 챕터 매핑만 확인. 원문에 원시 HTML 이 있으면
+그대로 두지 말고 보고하라 (docs 로 흘러가면 verify `원시HTML` FAIL).
 
 ## notebook
 
 셀 순서대로: markdown 셀은 그대로, code 셀은 언어 코드 블록으로, 실행
 출력(텍스트)은 `> 출력:` 인용 블록으로. 이미지 출력은 assets 에 저장 후 링크.
-셀마다 `<!-- src: notebooks/ch1.ipynb cell.7 -->`.
+셀마다 `[//]: # (src: notebooks/ch1.ipynb cell.7)`.
 
 - `role: reference`(완성본) → `/ingest` 가 sources/ 원본을 그대로 변환.
 - `role: fill`(빈칸) → **`/fill-materials` 가** 영상 근거로 채운

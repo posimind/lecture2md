@@ -34,9 +34,22 @@ sources/ 자료 ──▶ /ingest (정규화 md) ──────────�
 | `docs/` | 최종 납품물 (분할 md + 색인 + 이미지) | 유일하게 밖으로 나가는 결과물 |
 
 전처리 산출물과 커맨드는 `build/chN/manifest.json` 이라는 **단일 계약**으로만
-통신하고, 문서의 모든 섹션에는 기계 앵커(`<!-- v=1 t=1234 -->`)와 독자용
-타임스탬프 링크(`[▶ 1:02:14](https://youtu.be/ID?t=3734)`)가 붙어 원본 영상
-구간으로 바로 이동할 수 있다.
+통신하고, 문서의 모든 섹션 헤더 바로 아래에는 타임스탬프 링크
+(`[▶ 1:02:14](https://youtu.be/ID?t=3734)`)가 붙어 원본 영상 구간으로 바로 이동할
+수 있다. 이 링크가 섹션 시간의 기계 앵커이기도 하다.
+
+docs/ 에는 **원시 HTML 이 없다.** HTML 을 끈 뷰어(markdown-it `html: False` 등)
+에서도 그대로 읽히게 하려는 것이다 — 그런 뷰어에서 `<a id>`·`<!-- -->` 는
+`&lt;a id=…&gt;` 처럼 글자로 보인다. 그래서:
+
+| 무엇 | 형식 |
+|---|---|
+| 섹션 시간 | 헤더 바로 다음 줄 `[▶ h:mm:ss](https://youtu.be/ID?t=초)` — 영상 번호는 ID 로 course.yaml `videos` 에서 찾는다. 예외에만 헤더 아래 `[//]: # (v=1 t=초)` |
+| 문서 안·문서 간 링크 | 헤더 자동 앵커 (GFM / github-slugger, 한글 유지, 중복은 `-1`) — `l2m.py anchors <문서.md>` |
+| 출처(provenance)·메모 | 블록 뒤 빈 줄로 분리된 독립 줄 `[//]: # (src: slides/ch1.pdf p.12)` — 괄호가 있으면 `[//]: # "src: … (…)"` |
+
+`[//]: # (…)` 는 링크 참조 정의라 HTML 허용·비허용 두 모드 모두 렌더링되지 않는다.
+이전 형식으로 만든 docs 는 `l2m.py migrate-html` 로 옮긴다 (§6).
 
 ## 2. 설치·요구 사항
 
@@ -200,10 +213,10 @@ build/
 
 | 커맨드 | 산출물 | 확인 포인트 |
 |---|---|---|
-| ingest | `build/ch1/ingested/*.md` (출처 주석 포함) | 미배정 자료 보고 여부 |
+| ingest | `build/ch1/ingested/*.md` (출처 숨김 주석 포함) | 미배정 자료 보고 여부 |
 | fill-materials | `build/ch1/practice_filled.ipynb` + `ingested/notebook-*.md` | 영상 근거 주석, 정규화 md 생성 여부 |
 | make-notes | `build/ch1/notes.md` + manifest `sections` 슬러그 고정 | `l2m.py notes-ratio ch1` 범위(강의 0.5~0.7 · talk 0.4~0.75), 프레임 이미지 채택 목록 |
-| merge | `docs/ch1-*.md`, `docs/index.md`, `docs/assets/` | 챕터당 1파일 여부·네비게이션 링크·하드 랩 없음 |
+| merge | `docs/ch1-*.md`, `docs/index.md`, `docs/assets/` | 챕터당 1파일 여부·네비게이션 링크·하드 랩 없음·원시 HTML 없음 |
 | verify | `build/logs/verify-ch1.json`, `review-ch1.md` | **exit 0 PASS / 1 REVIEW / 2 FAIL** |
 
 파일럿 결과를 보고 course.yaml(분량·모델 라우팅)과 규칙을 보정한 뒤 배치로
@@ -261,9 +274,9 @@ bash /path/to/lecture2md/scripts/run_batch.sh ch2 ch7        # [--yes: 프롬프
 | 1단 검사 | 내용 | 위반 시 |
 |---|---|---|
 | 원본불변 | sources/ 해시가 스냅샷과 동일 | FAIL |
-| 분할무결성 | prev/next/index 링크, 깨진 상대 링크, 챕터당 1파일(과분할) | FAIL |
-| 앵커형식 | 앵커 문법, 시간 단조성, ▶ 링크 ID·t 일치 | FAIL/REVIEW |
-| provenance | 통합 블록의 출처 주석, ingested 반영 여부 | REVIEW |
+| 분할무결성 | prev/next/index 링크, 깨진 상대 링크, 대상 문서의 헤더 자동 앵커에 없는 `#앵커` 링크, 챕터당 1파일(과분할) | FAIL |
+| 앵커형식 | 섹션 헤더 아래 ▶ 링크(·`[//]: # (v= t=)`) 문법, 영상 ID ↔ course.yaml videos, 시간 단조성, ▶ 링크 ID·t 일치 | FAIL/REVIEW |
+| provenance | 통합 블록의 출처 숨김 주석(`[//]: # (src: …)`, 이전 형식 `<!-- src: -->` 도 읽음), ingested 반영 여부 | REVIEW |
 | 전사품질 | 밀도·고유율·반복 점유율 (whisper 환각 검출) | FAIL |
 | 분량·커버리지 | notes_ratio 범위(마크업 제외 본문 기준), 10분 버킷 커버리지 | REVIEW |
 | 프레임활용 | 프레임이 있는데 문서 이미지 0개 | REVIEW |
@@ -271,6 +284,8 @@ bash /path/to/lecture2md/scripts/run_batch.sh ch2 ch7        # [--yes: 프롬프
 | 실습완성 | fill 자료(선언 또는 빈칸 검출)의 완성본 존재·잔여 빈칸 0·구문 오류 0·docs 본문 통합 | FAIL |
 | 실습완성(근거) | 채운 셀의 근거 표식(`[화면]`/`[음성]`/`[자료]`/맥락)·전사/OCR 에 없는 문구의 `⚠ 문구 추정` 표식·`[화면]` 주장 대조(`l2m.py fill-audit`)·미정의 이름·맥락 셀의 가시 경고·실행 출력 반영 | REVIEW |
 | 하드랩 | 문단 중간 줄바꿈 (한 문단 = 한 줄 계약) | FAIL |
+| 원시HTML | docs·index 의 `<a id>`·`<!-- -->`·HTML 태그 (펜스·인라인 코드 속은 제외, 허용 태그는 `verify.allow_html_tags` — 기본 없음) | FAIL |
+| 숨김주석 | 렌더링에 노출되는 `[//]: # (…)` — 괄호 안 괄호, 문단·목록·표에 빈 줄 없이 붙음 | FAIL |
 
 전사 품질은 독립 실행도 가능: `uv run scripts/transcript_qa.py [chN]`
 (exit 2 = 사용 불가, make-notes 가 진입 시 자동 게이트). 불량 판정이면 반복 루프
@@ -295,6 +310,8 @@ bash /path/to/lecture2md/scripts/run_batch.sh ch2 ch7        # [--yes: 프롬프
 | 배치가 세션 한도(429)로 멈춤 | run_batch 가 결과 json 의 "resets …" 를 읽어 리셋까지 대기 후 재시도한다(최대 3회). 기다리지 않으려면 `L2M_BATCH_NO_WAIT=1` |
 | 되돌려 쓴(write-back) 노트북을 처음부터 다시 채우고 싶음 | `l2m.py write-back chN --restore` 로 원본 복원 후 fill-materials 재실행 — 복원 없이는 빈칸이 없어 reference 로 처리된다 |
 | 채운 실습이 지어낸 것 같음 | `uv run scripts/lib/l2m.py fill-audit chN` — 셀별 근거 등급·전사/OCR 에 없는 문구·`[화면]` 주장 대조 결과를 보여 준다 |
+| 문서에 `&lt;a id=…&gt;`·`&lt;!-- v=1 t=0 --&gt;` 가 보임 / verify `원시HTML` FAIL | 이전 형식 docs 다. 워크스페이스에서 `uv run <플러그인>/scripts/lib/l2m.py migrate-html --dry-run --diff` 로 바뀔 내용을 본 뒤 `migrate-html` 실행. merge 를 다시 돌리지 않으므로 손으로 고친 내용은 그대로이고, 실행 전 원본을 `build/review/<날짜>/migrate-html-<시각>/` 에 백업한다. 멱등이라 다시 돌려도 바뀌지 않는다. 옮길 수 없는 HTML(`<details>` 등)이 남으면 exit 1 로 목록을 보고한다 |
+| 헤더를 고쳤더니 index 링크가 FAIL | 문서 안 링크는 헤더 텍스트로 만든 자동 앵커에 걸린다 — `l2m.py anchors docs/<문서>.md` 의 `id` 로 링크를 고친다 |
 
 ## 7. 저장소 구조 (플러그인)
 
@@ -306,7 +323,8 @@ skills/lecture2md/           공통 규칙·계약 + content_type/kind 별 참�
 scripts/                     전처리·정렬·검증·배치 (uv 인라인 스크립트)
   lib/l2m.py                 course.yaml·state.json 유일 접근 계층 (CLI) — blanks(빈칸·의심 셀 검출),
                              fill-context(빈칸별 전사·OCR 슬라이스), fill-audit(채운 코드 근거 감사),
-                             limit-wait(429 리셋 대기 계산), write-back(완성본을 원본 자리에)
+                             limit-wait(429 리셋 대기 계산), write-back(완성본을 원본 자리에),
+                             anchors(헤더 자동 앵커 id·섹션 시간), migrate-html(원시 HTML 이행)
   preprocess.sh              전처리 8단계 드라이버 (멱등)
   transcript_qa.py           전사 품질 게이트
   verify_checks.py           결정론 검사 — exit PASS(0)/REVIEW(1)/FAIL(2)
@@ -323,5 +341,6 @@ tests/                       fixture 생성기 + 구조 자동 검증
 bash tests/run_structure_tests.sh
 ```
 
-구조 검증(앵커·링크·provenance·전사품질·분량·시크릿)은 자동, LLM 출력의 내용
+구조 검증(앵커·링크·원시 HTML·provenance·전사품질·분량·시크릿·migrate-html)은 자동,
+`[37]` 은 markdown-it-py 로 HTML 비허용 렌더 결과까지 확인한다. LLM 출력의 내용
 diff 는 수동 검토 대상이다. 커맨드·SKILL 개정 시 반드시 실행한다.
