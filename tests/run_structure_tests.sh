@@ -1097,6 +1097,108 @@ fresh frag3
 printf '\n[위로](#ch1--개요) · [심화](ch1-02-deep-dive.md#%%EC%%8B%%AC%%ED%%99%%94-deep-dive)\n' >> "$WS/docs/ch1-01-overview.md"
 expect 0 "유효한 #앵커 (퍼센트 인코딩 포함) PASS" uv run --quiet "$VERIFY" ch1 --workspace "$WS"
 
+echo "[37] migrate-html — 옛 docs 를 merge 없이 새 형식으로 (멱등·dry-run·백업·본문 불변)"
+WS="$TMP/migrate"
+uv run --quiet "$ROOT/tests/make_fixture.py" --out "$WS" --legacy-docs >/dev/null 2>&1
+mkdir -p "$TMP/migrate-orig" && cp "$WS"/docs/*.md "$TMP/migrate-orig/"
+expect 2 "이행 전: 원시 HTML·옛 앵커 링크 FAIL" uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+expect 0 "dry-run (옮길 수 있는 것만 있으면 exit 0)" uv run --quiet "$L2M" -C "$WS" migrate-html --dry-run
+TOTAL=$((TOTAL + 1))
+if diff -rq "$TMP/migrate-orig" "$WS/docs" --exclude assets >/dev/null && [[ ! -e "$WS/build/review" ]]; then
+  printf '  \033[1;32m✓\033[0m dry-run 은 쓰지도 백업하지도 않음\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m dry-run 이 파일을 바꿈\n'
+fi
+expect 0 "migrate-html 실행"            uv run --quiet "$L2M" -C "$WS" migrate-html
+expect 0 "이행 후 verify PASS"           uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+TOTAL=$((TOTAL + 1))
+if python3 - "$ROOT" "$WS" "$TMP/migrate-orig" <<'EOF'
+import sys, pathlib
+sys.path.insert(0, f"{sys.argv[1]}/scripts/lib")
+from l2m import raw_html
+ws, orig = pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
+docs = ws / "docs"
+ov, dd, ix = ((docs / n).read_text() for n in ("ch1-01-overview.md", "ch1-02-deep-dive.md", "index.md"))
+want = [
+    "| 정렬 | 음성 [▶ 0:05:00](https://youtu.be/FIXTURE0001?t=300) [▶ 0:05:30](https://youtu.be/FIXTURE0001?t=330) |",
+    "| 앵커 | 화면 [▶ 0:05:20](https://youtu.be/FIXTURE0001?t=320) |\n\n[//]: # (src: frame v=1 t=320)\n",
+    "- 둘째 항목은 앵커다.\n\n[//]: # (src: frame v=1 t=340)\n",          # 목록 전체 뒤로
+    '[//]: # "src: web https://example.com/a (2026-11-28 확인)"',             # 괄호 보존
+    "![파이프라인 다이어그램](assets/frames/ch1/t350.jpg)\n\n[//]: # (src: frame v=1 t=350)\n",
+    '[//]: # "불일치: 자료는 v2 (구버전)"',
+    "`<!-- 이건 코드다 -->`", '<a id="code"></a><!-- 코드 속 HTML -->',       # 코드는 그대로
+    "### 예제\n[//]: # (v=1 t=500)\n[▶ 8:18]",                               # 어긋난 앵커 보존
+    "## 개요 Overview\n[▶ 0:30]",
+]
+bad = [w for w in want if w not in ov]
+if "```\n\n[//]: # (src: notebooks/ch1.ipynb cell.1)\n" not in dd: bad.append("펜스 뒤 출처")
+if "[앞 문서](ch1-01-overview.md#개요-overview)" not in dd: bad.append("문서 간 링크")
+for frag in ("#개요-overview", "#예제)", "#예제-1)", "#심화-deep-dive", "#마무리-wrap-up"):
+    if frag not in ix: bad.append(f"index {frag}")
+if any(raw_html(x) for x in (ov, dd, ix)): bad.append("원시 HTML 잔존")
+backups = list((ws / "build" / "review").glob("*/migrate-html-*"))
+if len(backups) != 1 or sorted(p.name for p in backups[0].iterdir()) != sorted(p.name for p in orig.iterdir()):
+    bad.append(f"백업 {backups}")
+elif any((backups[0] / p.name).read_text() != p.read_text() for p in orig.iterdir()):
+    bad.append("백업 내용이 원본과 다름")
+print(bad) if bad else None
+sys.exit(1 if bad else 0)
+EOF
+then
+  printf '  \033[1;32m✓\033[0m 표 안 앵커→▶ 링크, 출처는 블록 뒤 숨김 주석, 괄호 보존, 코드 불변, 링크 재작성, 백업\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 이행 결과 불일치\n'
+fi
+TOTAL=$((TOTAL + 1))
+# 보이는 글자 불변: 원본을 HTML 허용으로, 이행본을 HTML 비허용으로 렌더해 비교 (링크 대상 제외).
+# 표 안 앵커는 보이는 ▶ 링크가 되는 것이 의도이므로 그 글자만 뺀다.
+if uv run --quiet --no-project --with markdown-it-py python3 - "$TMP/migrate-orig" "$WS/docs" <<'EOF'
+import sys, re, html, pathlib
+from markdown_it import MarkdownIt
+def visible(src, allow_html):
+    out = MarkdownIt("commonmark", {"html": allow_html}).enable("table").render(src)
+    code = "".join(re.findall(r"<code[^>]*>.*?</code>", out, flags=re.S))
+    body = re.sub(r"<code[^>]*>.*?</code>", " ", out, flags=re.S)
+    leaked = "&lt;" in body or "[//]" in body
+    body = re.sub(r"<!--.*?-->", " ", body, flags=re.S)
+    text = html.unescape(re.sub(r"<[^>]+>", " ", body))
+    text = re.sub(r"▶ \d+:\d\d:\d\d", " ", text)
+    return " ".join(text.split()) + code, leaked
+bad = []
+for f in sorted(pathlib.Path(sys.argv[1]).glob("*.md")):
+    a, _ = visible(f.read_text(), True)
+    b, leaked = visible((pathlib.Path(sys.argv[2]) / f.name).read_text(), False)
+    if a != b: bad.append(f"{f.name}: 보이는 글자가 바뀜")
+    if leaked: bad.append(f"{f.name}: HTML 비허용 렌더에 &lt; 또는 [//] 노출")
+print(bad) if bad else None
+sys.exit(1 if bad else 0)
+EOF
+then
+  printf '  \033[1;32m✓\033[0m markdown-it: 원본(html 허용)과 이행본(html 비허용)의 보이는 글자 동일, 노출 0\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 렌더 결과가 다르거나 노출됨\n'
+fi
+cp -R "$WS/docs" "$TMP/migrate-once"
+set +e; out=$(uv run --quiet "$L2M" -C "$WS" migrate-html 2>/dev/null); set -e
+TOTAL=$((TOTAL + 1))
+if grep -q '"changed": \[\]' <<<"$out" && diff -rq "$TMP/migrate-once" "$WS/docs" >/dev/null \
+   && [[ "$(ls -d "$WS"/build/review/*/migrate-html-* | wc -l | tr -d ' ')" == "1" ]]; then
+  printf '  \033[1;32m✓\033[0m 두 번째 실행은 no-op (멱등, 새 백업 없음)\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 재실행이 문서를 바꿈\n'; echo "$out"
+fi
+fresh migrate_new
+set +e; out=$(uv run --quiet "$L2M" -C "$WS" migrate-html 2>/dev/null); set -e
+TOTAL=$((TOTAL + 1))
+if grep -q '"changed": \[\]' <<<"$out" && [[ ! -e "$WS/build/review" ]]; then
+  printf '  \033[1;32m✓\033[0m 이미 새 형식인 docs 에는 no-op\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 새 형식 docs 를 바꿈\n'; echo "$out"
+fi
+fresh migrate_left
+printf '\n<details><summary>접기</summary>내용</details>\n' >> "$WS/docs/ch1-01-overview.md"
+expect 1 "옮길 수 없는 HTML 이 남으면 exit 1 (보고)" uv run --quiet "$L2M" -C "$WS" migrate-html --dry-run
+
 echo "[38] sections-sync — 새 형식(▶ 링크)·레거시(헤더 끝 주석)·숨김 앵커 모두 섹션 시간으로"
 fresh secsync
 python3 - "$WS" <<'EOF'

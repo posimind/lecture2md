@@ -11,7 +11,11 @@ transcript/notes/ingested) + docs(분할 문서/색인).
 
 기준(정상) 상태는 verify_checks.py ch1 → PASS(0) 이어야 한다.
 
-사용: make_fixture.py --out <dir>
+--legacy-docs: docs 를 원시 HTML 이 들어간 옛 merge 형식(<a id>, 헤더 끝
+<!-- v= t= -->, <!-- src: -->, 표 안 앵커 …)으로 만든다 — `l2m.py migrate-html`
+회귀 테스트의 입력. 이행 후에는 기준 상태처럼 PASS 여야 한다.
+
+사용: make_fixture.py --out <dir> [--legacy-docs]
 """
 from __future__ import annotations
 
@@ -266,6 +270,115 @@ run_pipeline(stage='align')
 """)
 
 
+def make_legacy_docs(ws: Path):
+    """옛 merge 형식 — 원시 HTML 이 들어간 docs (migrate-html 입력).
+
+    기준 docs 와 같은 본문에 이행 규칙의 경계 사례를 더한다: 표 안 앵커·출처,
+    목록·인용 끝 출처(괄호 포함), 문단에 붙은 단독 주석 줄, 다른 주석, 같은 제목의
+    헤더 두 개(-1 접미사), ▶ 링크와 어긋난 헤더 앵커, 코드 속 HTML(건드리지 않음).
+    """
+    docs = ws / "docs"
+    f1, f2 = "ch1-01-overview.md", "ch1-02-deep-dive.md"
+    v = VIDEO_ID
+    (docs / "assets" / "frames" / "ch1").mkdir(parents=True, exist_ok=True)
+    (docs / "assets" / "frames" / "ch1" / "t350.jpg").write_bytes(b"\xff\xd8\xff\xd9")
+
+    write(docs / "index.md", f"""\
+# Fixture 강의 — 목차
+
+> 본 문서는 개인 학습용 내부 보관 자료입니다. 재배포를 금지합니다.
+
+## ch1
+- [개요 Overview]({f1}#overview) — [▶ 0:30](https://youtu.be/{v}?t=30)
+  - [예제]({f1}#예제) · [예제 (두 번째)]({f1}#예제-2)
+- [심화 Deep Dive]({f2}#deep-dive) — [▶ 11:40](https://youtu.be/{v}?t=700)
+- [마무리 Wrap Up]({f2}#wrap-up) — [▶ 21:40](https://youtu.be/{v}?t=1300)
+""")
+
+    write(docs / f1, f"""\
+[목차](index.md) | [다음 ▶]({f2})
+
+# ch1 — 개요
+
+<a id="overview"></a>
+
+## 개요 Overview <!-- v=1 t=30 -->
+[▶ 0:30](https://youtu.be/{v}?t=30)
+
+<!-- src: slides/ch1.pdf p.1 -->
+- goal one
+- goal two
+
+강의 도입부에서 전체 파이프라인의 목적과 구성 요소를 설명한다. <!-- src: frame v=1 t=40 -->
+
+| 단계 | 근거 |
+|---|---|
+| 정렬 | 음성 <!-- v=1 t=300 --> <!-- v=1 t=330 --> |
+| 앵커 | 화면 [▶ 0:05:20](https://youtu.be/{v}?t=320) <!-- src: frame v=1 t=320 --> |
+
+- 첫 항목은 정렬이다. <!-- src: frame v=1 t=340 -->
+- 둘째 항목은 앵커다.
+
+> **보충** 외부 문서로 확인했다. <!-- src: web https://example.com/a (2026-11-28 확인) -->
+
+![파이프라인 다이어그램](assets/frames/ch1/t350.jpg)
+<!-- src: frame v=1 t=350 -->
+
+자료와 영상이 다른 지점이 있다. <!-- 불일치: 자료는 v2 (구버전) -->
+
+인라인 코드 `<!-- 이건 코드다 -->` 와 펜스 코드는 건드리지 않는다.
+
+```html
+<a id="code"></a><!-- 코드 속 HTML -->
+```
+
+<a id="예제"></a>
+
+### 예제 <!-- v=1 t=400 -->
+[▶ 6:40](https://youtu.be/{v}?t=400)
+
+첫 예제.
+
+<a id="예제-2"></a>
+
+### 예제 <!-- v=1 t=500 -->
+[▶ 8:18](https://youtu.be/{v}?t=498)
+
+같은 제목의 두 번째 예제 — ▶ 링크(498)와 기계 앵커(500)가 어긋나 앵커를 숨김 주석으로 보존한다.
+""")
+
+    write(docs / f2, f"""\
+[◀ 이전]({f1}) | [목차](index.md)
+
+# ch1 — 심화
+
+<a id="deep-dive"></a>
+
+## 심화 Deep Dive <!-- v=1 t=700 -->
+[▶ 11:40](https://youtu.be/{v}?t=700)
+
+<!-- src: slides/ch1.pdf p.2 -->
+- alignment
+- anchors
+
+정렬과 앵커 계약의 세부를 다룬다. 개요는 [앞 문서]({f1}#overview) 참고.
+
+강사가 채운 실습 셀은 정렬 단계를 직접 호출한다.
+
+```python
+run_pipeline(stage='align')
+```
+<!-- src: notebooks/ch1.ipynb cell.1 -->
+
+<a id="wrap-up"></a>
+
+## 마무리 Wrap Up <!-- v=1 t=1300 -->
+[▶ 21:40](https://youtu.be/{v}?t=1300)
+
+챕터 정리와 다음 챕터 예고.
+""")
+
+
 def make_snapshot(ws: Path):
     src = ws / "sources"
     snap = {f.relative_to(src).as_posix(): sha256_file(f) for f in iter_files(src)}
@@ -276,6 +389,8 @@ def make_snapshot(ws: Path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
+    ap.add_argument("--legacy-docs", action="store_true",
+                    help="docs 를 원시 HTML 이 든 옛 형식으로 (migrate-html 입력)")
     args = ap.parse_args()
     ws = Path(args.out).resolve()
     ws.mkdir(parents=True, exist_ok=True)
@@ -283,7 +398,7 @@ def main():
     make_course_yaml(ws)
     make_sources(ws)
     make_build(ws)
-    make_docs(ws)
+    (make_legacy_docs if args.legacy_docs else make_docs)(ws)
     make_snapshot(ws)
     print(f"fixture 워크스페이스 생성: {ws}")
 

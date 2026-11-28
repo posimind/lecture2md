@@ -30,6 +30,7 @@
   l2m.py sections-sync <chN> [--notes P] # notes.md 헤더 → manifest sections 동기화
   l2m.py notes-ratio <chN>                # 노트 분량 (마크업 제외 본문 / 전사) — 측정 정본
   l2m.py anchors <md...>                 # 헤더 목록 + GFM 자동 앵커 id + 섹션 시간 (index·링크 작성용)
+  l2m.py migrate-html [--dry-run] [--diff]  # docs/ 의 원시 HTML 을 새 형식으로 (멱등, 백업)
   l2m.py slugify [--gfm] <text>          # 파일명·manifest 고정 슬러그 / --gfm: 헤더 앵커
 """
 from __future__ import annotations
@@ -1980,6 +1981,369 @@ def sections_from_md(md_path: Path) -> list[dict]:
     return sections
 
 
+# ── migrate-html: 기존 docs/ 의 원시 HTML 을 새 형식으로 (merge 재실행 없이) ────
+#
+# 손으로 보정한 docs/ 를 다시 merge 하면 보정이 날아간다. 그래서 기계용 조각만
+# 결정론으로 옮기고 본문 글자는 건드리지 않는다:
+#   <a id="X"></a> + 헤더      → 삭제, 링크의 #X 는 그 헤더의 GFM 앵커로
+#   헤더 끝 <!-- v=N t=N -->   → 삭제 (▶ 링크와 다르거나 없으면 헤더 아래 [//]: # (v=N t=N))
+#   본문·표 안 <!-- v=N t=N --> → 보이는 ▶ 링크
+#   <!-- src: … --> 등 주석    → 그 블록 뒤 독립 줄 [//]: # (src: …)
+# 다른 원시 HTML(<details>, 문장 속 <a id> 등)은 의도를 알 수 없어 그대로 두고 보고한다.
+# 안전장치: 주석·▶ 링크·링크 대상을 뺀 보이는 글자가 전후로 같지 않으면 쓰지 않는다.
+
+A_ID_LINE_RE = re.compile(r"^\s*<a\s+(?:id|name)\s*=\s*\"([^\"]+)\"\s*>\s*</a>\s*$")
+_COMMENT_SPAN_RE = re.compile(r"[ \t]*<!--(.*?)-->[ \t]*")
+_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s")
+_FRAG_LINK_RE = re.compile(r"(\]\()([^)\s#]*)#([^)\s]+)(\))")
+
+
+class MigrateError(Exception):
+    pass
+
+
+def _join_multiline_comments(lines: list[str]) -> list[str]:
+    """펜스 밖에서 여러 줄에 걸친 <!-- … --> 를 한 줄로 합친다."""
+    mask = fence_mask(lines)
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        if not mask[i] and "<!--" in ln and "-->" not in ln[ln.rfind("<!--"):]:
+            j = i + 1
+            while j < len(lines) and not mask[j] and "-->" not in lines[j]:
+                j += 1
+            if j < len(lines) and not mask[j]:
+                out.append(" ".join([ln.rstrip()] + [x.strip() for x in lines[i + 1:j + 1]]))
+                i = j + 1
+                continue
+        out.append(ln)
+        i += 1
+    return out
+
+
+def _lift_comments(line: str, vids: dict[int, str], notes: list[str], stats: dict) -> str:
+    """줄 안의 HTML 주석을 걷어낸다 — 앵커는 ▶ 링크로, 나머지는 notes 로."""
+    spans: list[str] = []
+
+    def hide(m):
+        spans.append(m.group(0))
+        return f"\x00{len(spans) - 1}\x00"
+
+    work = CODE_SPAN_RE.sub(hide, line)          # 인라인 코드 속 <!-- --> 는 글자다
+    lead = re.match(r"[ \t]*", work).group(0)
+    rest = work[len(lead):]
+    out: list[str] = []
+    pos = 0
+    for m in _COMMENT_SPAN_RE.finditer(rest):
+        out.append(rest[pos:m.start()])
+        acc = "".join(out)
+        has_left = bool(acc.strip())
+        has_right = bool(re.sub(r"<!--.*?-->", "", rest[m.end():]).strip())
+        sep = " " if has_left and not acc.endswith((" ", "\t")) else ""
+        body = " ".join(m.group(1).split())
+        am = ANCHOR_NOTE_RE.match(body)
+        if am:
+            v, t = int(am.group(1)), int(am.group(2))
+            if v in vids:
+                out.append(sep + play_link(vids[v], t) + (" " if has_right else ""))
+                stats["inline_anchor_link"] += 1
+            else:
+                out.append(m.group(0))
+                stats["unresolved"].append(f"영상 ID 를 모르는 앵커 v={v}: {m.group(0).strip()}")
+        else:
+            notes.append(body)
+            out.append(" " if (sep and has_right) else "")
+        pos = m.end()
+    out.append(rest[pos:])
+    res = lead + "".join(out)
+    return re.sub(r"\x00(\d+)\x00", lambda m: spans[int(m.group(1))], res)
+
+
+def migrate_md_text(text: str, vids: dict[int, str]) -> tuple[str, dict]:
+    """문서 하나를 새 형식으로. 반환 (새 텍스트, 통계 — a_ids: [(옛 id, 헤더 순번)])."""
+    stats = {"a_id": 0, "header_anchor": 0, "header_anchor_note": 0,
+             "inline_anchor_link": 0, "notes": 0, "a_ids": [], "unresolved": []}
+    trailing_nl = text.endswith("\n")
+    lines = _join_multiline_comments(text.splitlines())
+    mask = fence_mask(lines)
+    n = len(lines)
+
+    def next_nonblank(k):
+        while k < n and not lines[k].strip():
+            k += 1
+        return k
+
+    # 1) 줄 분류 — (kind, line, notes)
+    items: list[tuple[str, str, list[str]]] = []
+    heading_no = -1
+    for i, ln in enumerate(lines):
+        if mask[i]:
+            items.append(("fence", ln, []))
+            continue
+        if not ln.strip():
+            items.append(("blank", ln, []))
+            continue
+        h = atx_heading(ln)
+        if h:
+            heading_no += 1
+            notes: list[str] = []
+            lm = LEGACY_HEADER_ANCHOR_RE.search(ln)
+            head = ln
+            if lm:
+                v, t = int(lm.group(1)), int(lm.group(2))
+                head = (ln[:lm.start()] + ln[lm.end():]).rstrip()
+                stats["header_anchor"] += 1
+                mark = section_mark(lines, i, mask)
+                link = mark["link"] if mark else None
+                same = (link and vids.get(v) == link["id"] and link["t"] == t)
+                if not same and not (mark and mark["source"] == "note"):
+                    notes.append(f"v={v} t={t}")     # ▶ 링크로 복원할 수 없는 기계 앵커는 보존
+                    stats["header_anchor_note"] += 1
+            head = _lift_comments(head, vids, notes, stats).rstrip()
+            items.append(("heading", head, notes))
+            continue
+        am = A_ID_LINE_RE.match(ln)
+        if am:
+            k = next_nonblank(i + 1)
+            if k < n and not mask[k] and atx_heading(lines[k]):
+                stats["a_id"] += 1
+                stats["a_ids"].append((am.group(1), heading_no + 1))
+                items.append(("drop", ln, []))
+                continue
+            stats["unresolved"].append(f"헤더가 뒤따르지 않는 앵커 {ln.strip()} (줄 {i + 1})")
+            items.append(("text", ln, []))
+            continue
+        if "<!--" not in ln:
+            items.append(("text", ln, []))
+            continue
+        notes = []
+        clean = _lift_comments(ln, vids, notes, stats)
+        if notes and not clean.strip():
+            items.append(("notes", "", notes))
+        else:
+            items.append(("text", clean.rstrip() if notes else clean, notes))
+
+    # 2) 조립 — 블록(빈 줄로 끝나는 줄 묶음) 단위로 숨김 주석을 블록 뒤에 둔다
+    res: list[str] = []
+    pending: list[str] = []
+    in_run = run_is_list = need_blank = skip_blank = False
+
+    def flush():
+        nonlocal pending, need_blank
+        if pending:
+            if res and res[-1].strip():
+                res.append("")
+            res.extend(hidden_note(b) for b in pending)
+            stats["notes"] += len(pending)
+            pending = []
+            need_blank = True
+
+    def list_continues(k: int) -> bool:
+        j = k
+        while j < len(items) and items[j][0] == "blank":
+            j += 1
+        if j >= len(items) or items[j][0] != "text":
+            return False
+        nxt = items[j][1]
+        return bool(_LIST_ITEM_RE.match(nxt) or re.match(r"^(?: {2,}|\t)\S", nxt))
+
+    def blank_if_needed():
+        nonlocal need_blank
+        if need_blank:
+            res.append("")
+            need_blank = False
+
+    for k, (kind, ln, notes) in enumerate(items):
+        if kind == "drop":
+            skip_blank = not res or not res[-1].strip()
+            continue
+        if kind == "blank":
+            if skip_blank:
+                skip_blank = False
+                continue
+            if in_run and not (run_is_list and list_continues(k)):
+                flush()
+                in_run = False
+            need_blank = False
+            res.append(ln)
+            continue
+        skip_blank = False
+        if kind == "notes":
+            if in_run:
+                flush()
+                in_run = False
+            if res and res[-1].strip() and parse_hidden_note(res[-1]) is None:
+                res.append("")
+            res.extend(hidden_note(b) for b in notes)
+            stats["notes"] += len(notes)
+            need_blank = True
+            continue
+        if kind == "fence":
+            starting = k == 0 or items[k - 1][0] != "fence"
+            if starting and in_run and not (run_is_list and re.match(r"^(?: {2,}|\t)", ln)):
+                flush()                      # 문단 바로 뒤에 붙은 펜스 — 주석은 펜스 앞에
+                in_run = False
+            if starting:
+                blank_if_needed()
+            res.append(ln)
+            continue
+        if kind == "heading":
+            if in_run:
+                flush()
+                in_run = False
+            blank_if_needed()
+            res.append(ln)
+            if notes:
+                # 헤더 바로 다음 줄의 정의는 숨겨진다 (헤더는 한 줄짜리 블록)
+                res.extend(hidden_note(b) for b in notes)
+                stats["notes"] += sum(1 for b in notes if not ANCHOR_NOTE_RE.match(b))
+            continue
+        blank_if_needed()
+        if not in_run:
+            in_run, run_is_list = True, bool(_LIST_ITEM_RE.match(ln))
+        res.append(ln)
+        pending.extend(notes)
+    flush()
+    out = "\n".join(res)
+    if trailing_nl or not res:
+        out += "\n"
+    return out, stats
+
+
+def _visible_text(text: str) -> str:
+    """migrate 안전장치용 — 숨김 주석·HTML 주석·<a id>·▶ 링크·링크 대상을 뺀 글자."""
+    lines = re.sub(r"<!--.*?-->", " ", text, flags=re.S).splitlines()
+    mask = fence_mask(lines)
+    keep = []
+    for i, ln in enumerate(lines):
+        if not mask[i]:
+            if parse_hidden_note(ln) is not None or A_ID_LINE_RE.match(ln):
+                continue
+            ln = re.sub(r"\[▶[^\]]*\]\([^)]*\)", " ", ln)
+            ln = re.sub(r"\]\([^)]*\)", "]", ln)
+        keep.append(ln)
+    return " ".join(" ".join(keep).split())
+
+
+def migrate_html(course: dict, dry_run: bool = False, now: datetime | None = None) -> dict:
+    """docs/*.md 를 새 형식으로 옮긴다. 멱등 — 바꿀 것이 없으면 아무것도 쓰지 않는다."""
+    from urllib.parse import unquote
+
+    docs = Path(course["paths"]["docs"])
+    build = Path(course["paths"]["build"])
+    allow = frozenset(course.get("verify", {}).get("allow_html_tags") or [])
+    manifests = []
+    for mp in sorted(build.glob("ch*/manifest.json")):
+        try:
+            manifests.append(json.loads(mp.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            pass
+    vids = video_ids(course, manifests)
+    nfc = lambda s: unicodedata.normalize("NFC", s)  # noqa: E731
+
+    files = sorted(p for p in docs.glob("*.md") if p.is_file())
+    before = {p: p.read_text(encoding="utf-8") for p in files}
+    after: dict[Path, str] = {}
+    stats: dict[Path, dict] = {}
+    id_maps: dict[Path, dict[str, str]] = {}
+    heads_by: dict[Path, list[dict]] = {}
+    for p in files:
+        new, st = migrate_md_text(before[p], vids)
+        heads = md_headings(new)
+        heads_by[p.resolve()] = heads
+        id_maps[p.resolve()] = {nfc(old): heads[idx]["id"] for old, idx in st.pop("a_ids")
+                                if idx < len(heads)}
+        after[p], stats[p] = new, st
+
+    # 옛 고정 슬러그(manifest sections · slugify)로 걸린 링크의 복구용 대조표
+    by_title: dict[str, str] = {}
+    for mf in manifests:
+        for s in mf.get("sections") or []:
+            by_title.setdefault(nfc(s.get("title", "")), s.get("slug", ""))
+
+    def rewrite(p: Path, text: str) -> tuple[str, int, int]:
+        n_map = n_fallback = 0
+        lines = text.split("\n")
+        mask = fence_mask(lines)
+        for i, ln in enumerate(lines):
+            if mask[i] or "#" not in ln:
+                continue
+
+            def sub(m):
+                nonlocal n_map, n_fallback
+                path_part, frag = m.group(2), nfc(unquote(m.group(3)))
+                if path_part.startswith(("http://", "https://", "mailto:")):
+                    return m.group(0)
+                dest = p.resolve() if not path_part else (p.parent / unquote(path_part)).resolve()
+                if dest not in id_maps:
+                    return m.group(0)
+                heads = heads_by[dest]
+                valid = {nfc(h["id"]) for h in heads}
+                if frag in valid:
+                    return m.group(0)
+                new = id_maps[dest].get(frag)
+                if new:
+                    n_map += 1
+                else:
+                    cands = [h["id"] for h in heads
+                             if frag in (slugify(h["title"]), by_title.get(nfc(h["title"])))]
+                    if len(cands) != 1:
+                        return m.group(0)
+                    new = cands[0]
+                    n_fallback += 1
+                return f"{m.group(1)}{m.group(2)}#{new}{m.group(4)}"
+
+            lines[i] = _FRAG_LINK_RE.sub(sub, ln)
+        return "\n".join(lines), n_map, n_fallback
+
+    report = []
+    changed: list[Path] = []
+    for p in files:
+        new, n_map, n_fb = rewrite(p, after[p])
+        after[p] = new
+        if _visible_text(before[p]) != _visible_text(new):
+            a, b = _visible_text(before[p]), _visible_text(new)
+            k = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+            raise MigrateError(f"{p.name}: 보이는 본문이 바뀌는 변환 — 중단 "
+                               f"(…{a[max(0, k - 30):k + 30]!r} ≠ …{b[max(0, k - 30):k + 30]!r})")
+        st = stats[p]
+        is_changed = new != before[p]
+        if is_changed:
+            changed.append(p)
+        report.append({
+            "file": p.name, "changed": is_changed,
+            "html_before": len(raw_html(before[p], allow)), "html_after": len(raw_html(new, allow)),
+            "a_id_removed": st["a_id"], "header_anchor_removed": st["header_anchor"],
+            "header_anchor_kept_as_note": st["header_anchor_note"],
+            "inline_anchor_to_link": st["inline_anchor_link"], "hidden_notes": st["notes"],
+            "links_rewritten": n_map, "links_recovered": n_fb,
+            "unresolved": st["unresolved"] + [f"남은 원시 HTML {h['line']}행: {h['html']}"
+                                              for h in raw_html(new, allow)],
+        })
+
+    backup = None
+    if changed and not dry_run:
+        now = now or datetime.now()
+        backup = build / "review" / now.strftime("%Y%m%d") / f"migrate-html-{now.strftime('%H%M%S')}"
+        n = 2
+        while backup.exists():
+            backup = backup.with_name(f"migrate-html-{now.strftime('%H%M%S')}-{n}")
+            n += 1
+        backup.mkdir(parents=True)
+        for p in changed:
+            (backup / p.name).write_text(before[p], encoding="utf-8")
+        for p in changed:
+            p.write_text(after[p], encoding="utf-8")
+    return {
+        "dry_run": dry_run, "docs": str(docs), "backup": str(backup) if backup else None,
+        "changed": [p.name for p in changed],
+        "html_before": sum(r["html_before"] for r in report),
+        "html_after": sum(r["html_after"] for r in report),
+        "files": report,
+        "_diff": {p.name: (before[p], after[p]) for p in changed},
+    }
+
 
 def sections_sync(ws: Path, course: dict, ch: str, notes: Path | None) -> dict:
     """notes.md 의 섹션 헤더를 manifest.sections 에 동기화.
@@ -2094,6 +2458,11 @@ def main(argv=None):
 
     p = sub.add_parser("anchors", help="헤더 목록 + GFM 자동 앵커 id (index·문서 안 링크는 이 id 로)")
     p.add_argument("paths", nargs="+")
+
+    p = sub.add_parser("migrate-html",
+                       help="docs/ 의 원시 HTML(<a id>·<!-- -->)을 새 형식으로 — 멱등, 백업 후 쓰기")
+    p.add_argument("--dry-run", action="store_true", help="쓰지 않고 바뀔 내용만 보고")
+    p.add_argument("--diff", action="store_true", help="unified diff 를 stderr 로")
 
     p = sub.add_parser("slugify")
     p.add_argument("--gfm", action="store_true",
@@ -2297,6 +2666,20 @@ def main(argv=None):
             emit(sections_sync(ws, course, args.ch, Path(args.notes) if args.notes else None))
         except CourseError as e:
             die(str(e))
+    elif args.cmd == "migrate-html":
+        import difflib
+        try:
+            res = migrate_html(course, dry_run=args.dry_run)
+        except (MigrateError, OSError) as e:
+            die(str(e), 2)
+        diffs = res.pop("_diff")
+        if args.diff:
+            for name, (a, b) in diffs.items():
+                sys.stderr.writelines(difflib.unified_diff(
+                    a.splitlines(keepends=True), b.splitlines(keepends=True),
+                    f"a/{name}", f"b/{name}"))
+        emit(res)
+        sys.exit(1 if res["html_after"] else 0)  # 옮기지 못한 원시 HTML 이 남으면 1
 
 
 if __name__ == "__main__":
