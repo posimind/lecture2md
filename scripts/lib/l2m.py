@@ -90,6 +90,9 @@ def _section(data: dict, key: str) -> dict:
     return val
 
 
+REGISTERS = ("polite", "plain")  # course.yaml style.register — 합니다체 | 한다체
+
+
 def load_course(ws: Path) -> dict:
     import yaml
 
@@ -186,6 +189,14 @@ def load_course(ws: Path) -> dict:
     out.setdefault("frame_images", "diagrams")
     if out["split"] not in ("chapter", "section"):
         raise CourseError(f"output.split={out['split']!r} (chapter|section)")
+
+    # 문서 본문 문체: polite(합니다체, 기본) | plain(한다체). 규칙의 정본은
+    # skills/lecture2md/references/style.md — 본문을 쓰는 커맨드와 verify 가 읽는다.
+    st = _section(data, "style")
+    st.setdefault("register", "polite")
+    st["register"] = str(st["register"]).strip().lower()
+    if st["register"] not in REGISTERS:
+        raise CourseError(f"style.register={st['register']!r} (polite|plain)")
 
     ver = _section(data, "verify")
     # notes_ratio 는 "요약으로 퇴화하지 않았는가" 의 하한이다. 강의 전사는 반복·

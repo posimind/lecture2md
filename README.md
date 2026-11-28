@@ -103,6 +103,12 @@ uv/uvx 가 실행 시점에 자동 해결한다. mlx-whisper 는 Apple Silicon �
 uv 실행 허용 규칙(`.claude/settings.json`)도 복사한다 — 이것이 없으면 headless
 배치에서 파이프라인 스크립트 호출이 승인 게이트에 막힌다.
 
+**문서 문체**는 course.yaml `style.register` 로 정한다 — 기본 `polite`(합니다체),
+한다체 문서를 원하면 `plain`. 바뀌는 것은 문서가 하는 말(본문·🎙 블록·안내 문장)뿐이고
+따옴표 인용·코드·헤더·표/목록의 명사형 조각은 그대로다. 규칙의 정본은
+`skills/lecture2md/references/style.md` 하나이고 make-notes·merge·add-frames·ingest 가
+이를 따른다. 키가 없는 기존 워크스페이스도 기본값 polite 가 적용된다.
+
 완료 후 구조:
 
 ```
@@ -216,7 +222,7 @@ build/
 | ingest | `build/ch1/ingested/*.md` (출처 숨김 주석 포함) | 미배정 자료 보고 여부 |
 | fill-materials | `build/ch1/practice_filled.ipynb` + `ingested/notebook-*.md` | 영상 근거 주석, 정규화 md 생성 여부 |
 | make-notes | `build/ch1/notes.md` + manifest `sections` 슬러그 고정 | `l2m.py notes-ratio ch1` 범위(강의 0.5~0.7 · talk 0.4~0.75), 프레임 이미지 채택 목록(A 시각 구조 · B 시연 과정·결과 화면) |
-| merge | `docs/ch1-*.md`, `docs/index.md`(문서 2개 이상일 때), `docs/assets/` | 챕터당 1파일 여부·네비게이션 링크·하드 랩 없음·원시 HTML 없음 |
+| merge | `docs/ch1-*.md`, `docs/index.md`(문서 2개 이상일 때), `docs/assets/` | 챕터당 1파일 여부·네비게이션 링크·하드 랩 없음·원시 HTML 없음·문체(`style.register`) 통일 |
 | verify | `build/logs/verify-ch1.json`, `review-ch1.md` | **exit 0 PASS / 1 REVIEW / 2 FAIL** |
 
 파일럿 결과를 보고 course.yaml(분량·모델 라우팅)과 규칙을 보정한 뒤 배치로
@@ -274,7 +280,7 @@ bash /path/to/lecture2md/scripts/run_batch.sh ch2 ch7        # [--yes: 프롬프
 
 `/lecture2md:verify chN` 은 2단 구조다. 1단(결정론, `verify_checks.py`)이
 기계로 검사 가능한 것을 전부 맡고, 통과 시에만 2단(LLM 의미 검사 — 통합 누락·
-정합성 표본 대조·시연 섹션의 이미지 누락)이 돈다.
+정합성 표본 대조·시연 섹션의 이미지 누락·문체 일관성)이 돈다.
 
 | 1단 검사 | 내용 | 위반 시 |
 |---|---|---|
@@ -292,6 +298,7 @@ bash /path/to/lecture2md/scripts/run_batch.sh ch2 ch7        # [--yes: 프롬프
 | 하드랩 | 문단 중간 줄바꿈 (한 문단 = 한 줄 계약) | FAIL |
 | 원시HTML | docs·index 의 `<a id>`·`<!-- -->`·HTML 태그 (펜스·인라인 코드 속은 제외, 허용 태그는 `verify.allow_html_tags` — 기본 없음) | FAIL |
 | 숨김주석 | 렌더링에 노출되는 `[//]: # (…)` — 괄호 안 괄호, 문단·목록·표에 빈 줄 없이 붙음 | FAIL |
+| 문체 | 코드·인용·헤더·표 밖 문장 어미(`-니다.` 대 `-다.`)가 `style.register` 와 다른 문장이 3개·5% 이상 | REVIEW |
 
 전사 품질은 독립 실행도 가능: `uv run scripts/transcript_qa.py [chN]`
 (exit 2 = 사용 불가, make-notes 가 진입 시 자동 게이트). 불량 판정이면 반복 루프
@@ -311,6 +318,7 @@ bash /path/to/lecture2md/scripts/run_batch.sh ch2 ch7        # [--yes: 프롬프
 | 챕터가 잘게 쪼개져 문장 몇 줄짜리 문서가 나옴 | 콘텐츠 영상의 YouTube 챕터 마크는 30초~몇 분 단위다 — `chapter_min_sec` 을 올려 이웃에 흡수시킨다. 흡수된 경계는 manifest `chapter_marks` 로 남아 문서 안 H2 골격이 되므로 주제 구분을 잃지 않는다 |
 | 말하는 사람·b롤 프레임이 너무 많아 열람 비용이 큼 | 전처리가 상시 표시 텍스트(워터마크·UI)와 화면 자막을 걷어낸 뒤 화면 고유 텍스트가 없는 프레임을 `kind: footage` 로 내린다(실측: 152장 중 84장). make-notes 는 이 프레임을 열지 않는다. 라벨 적은 다이어그램까지 걸러지면 `capture.frame_triage: off` |
 | 완성 문서에 다이어그램이나 시연 화면(에이전트 진행·PASS·결과 앱)이 빠짐 | `/lecture2md:add-frames chN` 으로 재생성 없이 증분 삽입. verify 2단 `[시각자료]` 가 이미지 없는 시연 섹션과 후보 프레임 t 를 적어 둔다 |
+| 기존 docs 가 한다체라 verify 가 `문체` REVIEW | `style.register` 기본값이 polite(합니다체)로 바뀌었다. 한다체를 유지하려면 course.yaml 에 `style: {register: plain}`, 합니다체로 바꾸려면 `/lecture2md:merge chN` 재실행(병합하면서 어미를 맞춘다) |
 | crv 캡처 도구 | 스텁 상태 — `L2M_CRV_CMD` 템플릿 주입 전까지 alt 폴백(scenedetect+phash) 자동 사용 |
 | 코드 화면 프레임이 수십 분씩 없음 | 타이핑 화면은 장면 전환이 없다 — `capture.sample_every_sec`(code/mixed 기본 30초) 주기 샘플링 + OCR 텍스트 중복 제거(`ocr_dedup_ratio`)로 `preprocess.sh --stage capture --force` 재캡처 |
 | 배치가 세션 한도(429)로 멈춤 | run_batch 가 결과 json 의 "resets …" 를 읽어 리셋까지 대기 후 재시도한다(최대 3회). 기다리지 않으려면 `L2M_BATCH_NO_WAIT=1` |

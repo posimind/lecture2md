@@ -436,6 +436,75 @@ def check_frames(rep: Report, course: dict, ch: str, files: list[Path], manifest
         rep.info("프레임활용", f"문서 이미지 {n_img}개 (프레임 {len(frames)}개 중 선별)")
 
 
+# ── 검사 7b: 문체 (style.register) ──────────────────────────────────────
+# 문서가 하는 말만 센다 — 코드 블록·헤더·표·인용 블록·이미지·네비·숨김 주석 줄,
+# 발언자 표기 줄(**이름**: …)은 남의 말이거나 명사형이라 세지 않는다
+# (규칙: skills/lecture2md/references/style.md).
+REG_FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
+REG_SKIP_RE = re.compile(
+    r"^\s*(?:#{1,6}\s|\||>|!\[|<|\[(?:◀|▶|목차|//\]:)|\*\*[^*]+\*\*\s*:)")
+REG_LIST_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+REG_QUOTE_RE = re.compile(r"“[^”]*”|\"[^\"\n]*\"|「[^」]*」|『[^』]*』|`[^`\n]*`")
+REG_END_RE = re.compile(r"([가-힣]+)[.!?](?=\s|$)")
+REG_MIN_WRONG = 3        # 이보다 적으면 우연(인용 부호 없는 인용 등)으로 본다
+REG_MIN_SHARE = 0.05     # 다른 문체 어미가 분류된 문장의 이 비율 이상일 때만 REVIEW
+
+
+def sentence_register(word: str) -> str | None:
+    """문장 끝 어절 → polite(합니다체·해요체) / plain(한다체) / None(명사형 등 판단 밖).
+
+    `-니다` 는 앞 글자에 ㅂ 받침이 있을 때만 합니다체다(합·습·입니다). "아니다" 를
+    존댓말로 세던 오분류를 실측 14개 문서에서 걸러 낸 규칙이다.
+    """
+    if word.endswith(("니다", "니까")):
+        if len(word) >= 3 and (ord(word[-3]) - 0xAC00) % 28 == 17:
+            return "polite"
+        return "plain" if word.endswith("다") else None
+    if word.endswith("요"):
+        return "polite"
+    if word.endswith("다"):
+        return "plain"
+    return None
+
+
+def register_sentences(text: str) -> list[tuple[int, str, str]]:
+    """(줄 번호, polite|plain, 어절) — 코드·인용·헤더·표 밖 문장 어미."""
+    out, fence = [], False
+    for no, ln in enumerate(text.splitlines(), 1):
+        if REG_FENCE_RE.match(ln):
+            fence = not fence
+            continue
+        if fence or not ln.strip() or REG_SKIP_RE.match(ln):
+            continue
+        body = REG_QUOTE_RE.sub(" ", REG_LIST_RE.sub("", ln))
+        for m in REG_END_RE.finditer(body):
+            reg = sentence_register(m.group(1))
+            if reg:
+                out.append((no, reg, m.group(1)))
+    return out
+
+
+def check_register(rep: Report, course: dict, ch: str, files: list[Path]):
+    """style.register 와 다른 문장 어미가 섞였으면 REVIEW (비율 휴리스틱 — FAIL 아님)."""
+    want = course.get("style", {}).get("register", "polite")
+    name = {"polite": "합니다체", "plain": "한다체"}
+    total, wrong = 0, []
+    for f in files:
+        for no, reg, word in register_sentences(f.read_text(encoding="utf-8")):
+            total += 1
+            if reg != want:
+                wrong.append(f"{f.name}:{no} '{word}'")
+    if not total:
+        return
+    if len(wrong) >= REG_MIN_WRONG and len(wrong) / total >= REG_MIN_SHARE:
+        rep.review("문체",
+                   f"style.register={want}({name[want]}) 인데 다른 문체 어미 "
+                   f"{len(wrong)}/{total}문장 — 예: {', '.join(wrong[:5])} "
+                   f"(규칙: references/style.md · 고칠 몫: merge)")
+    else:
+        rep.info("문체", f"{name[want]} {total - len(wrong)}/{total}문장")
+
+
 # ── 검사 8: 시크릿 ──────────────────────────────────────────────────────
 
 def check_secrets(rep: Report, course: dict, ch: str, files: list[Path]):
@@ -773,6 +842,7 @@ def main():
     check_transcript(rep, course, ch, manifest)
     check_volume(rep, course, ch, manifest, header_ts)
     check_frames(rep, course, ch, files, manifest)
+    check_register(rep, course, ch, files)
     check_secrets(rep, course, ch, files)
     check_wrap(rep, course, ch, files)
     check_raw_html(rep, course, ch, files)

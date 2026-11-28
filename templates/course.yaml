@@ -110,6 +110,13 @@ output:
                                # all: + 불릿 텍스트 슬라이드 · none: 이미지 생략
                                # 기준: <plugin>/skills/lecture2md/references/frames.md
 
+# ── 문서 문체 ─────────────────────────────────────────────────────
+style:
+  register: polite             # polite: 합니다체(기본) | plain: 한다체
+                               # 문서가 하는 말(본문·🎙 블록·안내 문장)에만 적용 —
+                               # 따옴표 인용·코드·헤더·표/목록의 명사형 조각은 그대로.
+                               # 규칙: <plugin>/skills/lecture2md/references/style.md
+
 # ── 모델 라우팅 (ch1 파일럿 실측 후 조정) ────────────────────────────
 models:
   make-notes: high

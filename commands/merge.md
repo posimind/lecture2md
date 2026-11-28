@@ -14,6 +14,7 @@ argument-hint: "chN"
 ```bash
 uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" validate
 uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" get output
+uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" get style.register
 ```
 
 notes.md 가 없으면 중단하고 `/lecture2md:make-notes $ARGUMENTS` 를 안내하라.
@@ -71,6 +72,13 @@ docs 는 HTML 을 끈 뷰어에서도 읽힌다 — 원시 HTML 은 `&lt;a id=�
    (문단 경계인 빈 줄은 유지). 이 커맨드 문서를 포함한 지시 문서들은 소스
    파일이라 하드 랩되어 있지만, 산출물의 서식 본보기가 아니다.
    `verify_checks.py` 의 `하드랩` 검사가 FAIL 로 잡는다.
+
+**문체**: docs 본문은 course.yaml `style.register` 문체 하나로 맞춘다 (기본 `polite` =
+합니다체). notes.md·ingested 에서 가져온 서술과 merge 가 새로 쓰는 문장(`> ⚠️ …`
+안내, index.md 가 있으면 그 소개 문장)이 다른 문체면 **병합하면서 어미를 맞춘다** — 뜻·분량은
+그대로. 따옴표 인용·원문 인용 블록·코드·헤더·명사형 조각은 손대지 않는다. 정본은
+`${CLAUDE_PLUGIN_ROOT}/skills/lecture2md/references/style.md`. verify `문체` 검사가
+섞인 문서를 REVIEW 로 잡는다.
 
 ## 분할 규칙 (output 정책)
 

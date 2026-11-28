@@ -31,7 +31,8 @@ uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" get output.frame_images
 2. **본문 확인**: 채택한 프레임이 들어갈 섹션이 그 화면의 내용(명령·출력·코드)을
    이미 텍스트로 서술하고 있는지 본다. 이미지는 그 서술을 대신하지 않고 곁에
    붙는다 — 문단을 새로 쓰지 말고, 캡션이 "무엇을 하는 단계이고 화면에서 무엇을
-   봐야 하는지" 를 말하게 한다.
+   봐야 하는지" 를 말하게 한다. 캡션이나 덧붙이는 문장이 완결된 문장이면 course.yaml
+   `style.register` 문체를 따른다 (`${CLAUDE_PLUGIN_ROOT}/skills/lecture2md/references/style.md`).
 3. **삽입**: 프레임 t 가 속하는 섹션(해당 앵커 t ≤ frame.t < 다음 앵커 t)의
    docs 파일을 찾아, 섹션 안에서 해당 내용을 다루는 문단 근처에 삽입:
    ```markdown
