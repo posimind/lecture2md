@@ -215,7 +215,7 @@ build/
 |---|---|---|
 | ingest | `build/ch1/ingested/*.md` (출처 숨김 주석 포함) | 미배정 자료 보고 여부 |
 | fill-materials | `build/ch1/practice_filled.ipynb` + `ingested/notebook-*.md` | 영상 근거 주석, 정규화 md 생성 여부 |
-| make-notes | `build/ch1/notes.md` + manifest `sections` 슬러그 고정 | `l2m.py notes-ratio ch1` 범위(강의 0.5~0.7 · talk 0.4~0.75), 프레임 이미지 채택 목록 |
+| make-notes | `build/ch1/notes.md` + manifest `sections` 슬러그 고정 | `l2m.py notes-ratio ch1` 범위(강의 0.5~0.7 · talk 0.4~0.75), 프레임 이미지 채택 목록(A 시각 구조 · B 시연 과정·결과 화면) |
 | merge | `docs/ch1-*.md`, `docs/index.md`(문서 2개 이상일 때), `docs/assets/` | 챕터당 1파일 여부·네비게이션 링크·하드 랩 없음·원시 HTML 없음 |
 | verify | `build/logs/verify-ch1.json`, `review-ch1.md` | **exit 0 PASS / 1 REVIEW / 2 FAIL** |
 
@@ -254,13 +254,18 @@ bash /path/to/lecture2md/scripts/run_batch.sh ch2 ch7        # [--yes: 프롬프
 ### ⑥ 보강·최종화 — Claude 세션에서
 
 - **누적 REVIEW 일괄 검토**: `build/logs/review-ch*.md` 를 열어 항목별로 확인.
-- **프레임 이미지 증분 보강**: 완성된 문서에 다이어그램·도표·정리 슬라이드가
-  부족하면 재생성 없이 추가할 수 있다:
+- **프레임 이미지 증분 보강**: 완성된 문서에 다이어그램·도표·정리 슬라이드나
+  시연의 작업 과정·결과 화면이 부족하면 재생성 없이 추가할 수 있다:
   ```
   > /lecture2md:add-frames ch3
   ```
   앵커(t)와 프레임(t)이 같은 타임라인을 쓰므로 정확한 섹션에 삽입되고,
   notes.md 에도 미러링되어 이후 merge 재실행에도 유실되지 않는다.
+  선별 기준은 make-notes 와 같은 `skills/lecture2md/references/frames.md` 한 곳이다
+  (content_type 무관): **A** 산문으로 전달이 손실되는 시각 구조(다이어그램·도표·
+  비교표·판서·정리 슬라이드), **B** 시연의 작업 과정·결과 화면(에이전트 진행 상황·
+  검증/테스트 출력·결과 UI·전/후 비교). B 화면의 코드·출력은 여전히 텍스트로 전사하고
+  이미지는 함께 싣되, 같은 상태가 이어지면 의미 있는 상태 변화마다 한 장만.
 - index.md 목차·저작권 고지(문서가 하나라 index 가 없으면 문서 머리말의 고지·원본 영상 링크) 확인 후 docs/ 를 납품(개인 학습용 내부 보관 한정).
 
 ---
@@ -269,7 +274,7 @@ bash /path/to/lecture2md/scripts/run_batch.sh ch2 ch7        # [--yes: 프롬프
 
 `/lecture2md:verify chN` 은 2단 구조다. 1단(결정론, `verify_checks.py`)이
 기계로 검사 가능한 것을 전부 맡고, 통과 시에만 2단(LLM 의미 검사 — 통합 누락·
-정합성 표본 대조)이 돈다.
+정합성 표본 대조·시연 섹션의 이미지 누락)이 돈다.
 
 | 1단 검사 | 내용 | 위반 시 |
 |---|---|---|
@@ -305,7 +310,7 @@ bash /path/to/lecture2md/scripts/run_batch.sh ch2 ch7        # [--yes: 프롬프
 | 챕터 경계가 이상함 | `build/chapters.proposed.json` 수정 → `preprocess.sh chapters --confirm`, 또는 course.yaml `chapters:` 에 수동 지정 (최우선) |
 | 챕터가 잘게 쪼개져 문장 몇 줄짜리 문서가 나옴 | 콘텐츠 영상의 YouTube 챕터 마크는 30초~몇 분 단위다 — `chapter_min_sec` 을 올려 이웃에 흡수시킨다. 흡수된 경계는 manifest `chapter_marks` 로 남아 문서 안 H2 골격이 되므로 주제 구분을 잃지 않는다 |
 | 말하는 사람·b롤 프레임이 너무 많아 열람 비용이 큼 | 전처리가 상시 표시 텍스트(워터마크·UI)와 화면 자막을 걷어낸 뒤 화면 고유 텍스트가 없는 프레임을 `kind: footage` 로 내린다(실측: 152장 중 84장). make-notes 는 이 프레임을 열지 않는다. 라벨 적은 다이어그램까지 걸러지면 `capture.frame_triage: off` |
-| 완성 문서에 다이어그램이 빠짐 | `/lecture2md:add-frames chN` 으로 재생성 없이 증분 삽입 |
+| 완성 문서에 다이어그램이나 시연 화면(에이전트 진행·PASS·결과 앱)이 빠짐 | `/lecture2md:add-frames chN` 으로 재생성 없이 증분 삽입. verify 2단 `[시각자료]` 가 이미지 없는 시연 섹션과 후보 프레임 t 를 적어 둔다 |
 | crv 캡처 도구 | 스텁 상태 — `L2M_CRV_CMD` 템플릿 주입 전까지 alt 폴백(scenedetect+phash) 자동 사용 |
 | 코드 화면 프레임이 수십 분씩 없음 | 타이핑 화면은 장면 전환이 없다 — `capture.sample_every_sec`(code/mixed 기본 30초) 주기 샘플링 + OCR 텍스트 중복 제거(`ocr_dedup_ratio`)로 `preprocess.sh --stage capture --force` 재캡처 |
 | 배치가 세션 한도(429)로 멈춤 | run_batch 가 결과 json 의 "resets …" 를 읽어 리셋까지 대기 후 재시도한다(최대 3회). 기다리지 않으려면 `L2M_BATCH_NO_WAIT=1` |

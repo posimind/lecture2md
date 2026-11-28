@@ -430,7 +430,7 @@ def check_frames(rep: Report, course: dict, ch: str, files: list[Path], manifest
     if n_img == 0:
         rep.review("프레임활용",
                    f"캡처 프레임 {len(frames)}개가 있으나 문서 이미지 0개 — "
-                   f"다이어그램·도표·정리 슬라이드 프레임 포함 검토 "
+                   f"다이어그램·도표·정리 슬라이드와 시연 과정·결과 화면 프레임 포함 검토 "
                    f"(output.frame_images={policy})")
     else:
         rep.info("프레임활용", f"문서 이미지 {n_img}개 (프레임 {len(frames)}개 중 선별)")

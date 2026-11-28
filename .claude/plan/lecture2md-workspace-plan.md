@@ -213,7 +213,7 @@ output:
   filename: "{{ch}}-{{nn}}-{{slug}}.md"   # 예: ch1-02-lifecycle-management.md
   index: true                  # docs/index.md 목차 + 각 파일 prev/next 링크
   toc_depth: 2
-  frame_images: diagrams       # §10.3: 다이어그램·판서만 이미지, 코드는 텍스트
+  frame_images: diagrams       # §10.3: 시각 구조 + 시연 과정·결과 화면만 이미지, 코드는 텍스트
 
 # ── 모델 라우팅 (파일럿 실측 후 조정) ────────────────────────────────
 models:
@@ -497,7 +497,9 @@ for ch in ch2 .. chN:
 
 ### 10.3 프레임 이미지 포함 정책
 다이어그램·판서는 이미지 포함(assets/), 코드 화면은 전사 코드 블록으로
-대체 (검색성·용량).
+대체 (검색성·용량). 시연의 작업 과정·결과 화면(에이전트 진행·검증 출력·
+결과 UI·전/후 비교)은 코드·출력을 전사하되 상태 변화마다 이미지도 함께 싣는다.
+기준은 content_type 무관 — 정본 `skills/lecture2md/references/frames.md`.
 
 ### 10.4 저작권·시크릿
 - docs 는 개인 학습용 내부 보관 한정 — index.md 헤더에 재배포 금지 명시

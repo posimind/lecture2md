@@ -130,15 +130,18 @@ docs/ 는 HTML 을 끈 뷰어(markdown-it `html: False` 등)에서도 읽힌다.
   무엇을 통일했는지 밝힌다. 전사(근거)를 고쳐 쓰는 것이 아니다.
 - **`kind: footage` 프레임은 열지 않는다** — 상시 표시 텍스트(워터마크·UI)와
   화면 자막을 걷어내고 나면 화면 고유 텍스트가 남지 않는 프레임, 즉 말하는
-  사람·b롤이다. 열람 후보는 `unknown` 이다. (판정이 과하면 `capture.frame_triage: off`)
+  사람·b롤이다. (판정이 과하면 `capture.frame_triage: off`)
 - 코드 화면은 이미지가 아니라 **전사된 코드 블록**으로 (검색성·용량).
   코드의 정본은 `ingested/` 의 자료 원문이다 — 완성본 노트북이든
   `/fill-materials` 가 영상 근거로 채운 빈칸 실습이든 동등한 정본이며,
   프레임 OCR 은 정본이 없을 때의 보조다.
-  **다이어그램·도표·UML·정리 슬라이드·판서는 이미지로 포함한다** —
+- **프레임 이미지는 두 가지를 싣는다** — 산문만으로 전달이 손실되는 시각 구조
+  (다이어그램·도표·비교표·판서·정리 슬라이드)와 **시연의 작업 과정·결과 화면**
+  (에이전트 진행 상황·검증 출력·결과 UI·전/후 비교). 시연 화면의 코드·출력은
+  텍스트로 전사하고 이미지는 함께 싣는다 —
   `{{paths.assets}}/frames/chN/t<초>.jpg` 사본 + `[//]: # (src: frame v=N t=N)`
-  provenance. 산문만으로 전달이 손실되는 시각 구조를 버리는 것도 요약으로의
-  퇴화다. 선별·포함 절차는 make-notes 커맨드 4번 단계가 정본.
+  provenance. 둘 중 어느 쪽이든 버리는 것은 요약으로의 퇴화다. 선별 기준의 정본은
+  `references/frames.md` 이고(content_type 무관), 포함 형식은 make-notes 4번 단계를 따른다.
 - **빈칸 판정은 기계가 한다**: 자료가 완성본인지 빈칸 실습인지는 course.yaml
   의 `role` 선언이 아니라 `l2m.py materials` 의 빈칸 검출(`blanks`)이 정한다.
   `role: reference` 라도 빈칸이 검출되면 유효 role 은 `fill` 이고, 그 자료는
@@ -214,6 +217,7 @@ index 를 만들지 않을 때는:
 
 ## 참조 문서 (필요 시점에 읽기)
 
+- `references/frames.md` — 프레임 이미지 선별 기준 (make-notes·add-frames 공유 정본)
 - `references/ingest-formats.md` — /ingest 의 kind 별 변환 규칙
 - `references/code.md` — content_type: code 노트 생성 절차
 - `references/theory.md` — content_type: theory 노트 생성 절차
