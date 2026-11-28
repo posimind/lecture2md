@@ -55,7 +55,7 @@ notes.md 가 없으면 중단하고 `/lecture2md:make-notes $ARGUMENTS` 를 안�
 docs 는 HTML 을 끈 뷰어에서도 읽힌다 — 원시 HTML 은 `&lt;a id=…&gt;` 처럼 글자로
 노출된다 (SKILL.md §원시 HTML 금지). verify `원시HTML`·`숨김주석` 이 FAIL 로 잡는다.
 
-- **`<a id="…"></a>` 를 넣지 않는다.** 섹션 링크는 헤더 자동 앵커로 건다 (8번).
+- **`<a id="…"></a>` 를 넣지 않는다.** 섹션 링크는 헤더 자동 앵커로 건다 (9번).
 - **헤더 끝에 `<!-- v=… t=… -->` 를 붙이지 않는다.** 섹션 시간은 헤더 바로 다음 줄의
   ▶ 링크가 정본이다 (SKILL.md §앵커 스펙).
 - notes.md·ingested 에서 옛 형식(`<!-- src: … -->`, 헤더 끝 `<!-- v= t= -->`)이 오면
@@ -89,8 +89,20 @@ docs 는 HTML 을 끈 뷰어에서도 읽힌다 — 원시 HTML 은 `&lt;a id=�
    ```markdown
    [◀ 이전](ch1-01-overview.md) | [목차](index.md) | [다음 ▶](ch3-01-xxx.md)
    ```
-   (첫 파일은 이전 생략, 마지막 파일은 다음 생략. 목차 링크는 항상 필수)
-8. **docs/index.md 갱신**: 전체 목차(`toc_depth` 적용). 챕터당 1파일이면 챕터
+   (첫 파일은 이전 생략, 마지막 파일은 다음 생략. 목차 링크는 index 를 만들 때 필수)
+8. **index 여부 판정** — 문서를 쓴 뒤:
+   ```bash
+   uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" index-policy
+   ```
+   `index` 가 false 면 (기본 `output.index: auto` 에서 챕터 문서가 하나뿐일 때)
+   docs/index.md 를 만들지 않는다 (예전 것이 있으면 지운다). 대신 네비게이션 줄에서
+   `[목차](index.md)` 를 빼고 — 이전·다음도 없으면 네비게이션 줄 자체를 생략 — index
+   에 있던 고지와 원본 영상 링크를 각 문서 머리말(H1 아래, 첫 H2 앞)에 둔다:
+   ```markdown
+   > 원본 영상: <https://youtu.be/VIDEO_ID> (채널). 본 문서는 개인 학습용 내부 보관 자료입니다. 재배포를 금지합니다.
+   ```
+   `index` 가 true 면 9번으로.
+9. **docs/index.md 갱신**: 전체 목차(`toc_depth` 적용). 챕터당 1파일이면 챕터
    문서 링크 아래에 그 챕터의 H2 섹션들을 앵커 링크(`파일.md#헤더-앵커`)와
    ▶ 타임스탬프로 등재한다. **앵커는 직접 만들지 말고** 문서를 쓴 뒤
    `uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" anchors {{paths.docs}}/<파일>.md`

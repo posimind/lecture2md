@@ -198,6 +198,20 @@ docs/ 의 각 문서 파일 첫 줄:
 (챕터당 1파일이면 prev/next 는 인접 **챕터** 문서를 가리킨다.)
 index.md 헤더에 재배포 금지 고지. 이 계약은 verify_checks.py 가 기계 검증한다.
 
+**단일 문서 예외 — index.md 를 만들지 않는다.** `output.index` 기본값 `auto` 는
+챕터 문서가 2개 이상일 때만(챕터가 2개 이상이거나 한 챕터가 크기로 분할될 때)
+docs/index.md 를 만든다. 문서 하나짜리 강좌에 목차 파일을 두면 링크 하나짜리
+페이지를 한 번 더 거쳐야 한다. `true`/`false` 를 명시하면 그 값을 따른다. 판정은
+직접 세지 말고 `l2m.py index-policy` 의 `index` 로 한다 (verify 와 같은 함수).
+index 를 만들지 않을 때는:
+
+- 네비게이션 줄에서 `[목차](index.md)` 를 뺀다. 이전·다음 문서도 없는 단일 문서면
+  네비게이션 줄 자체를 두지 않는다.
+- index 에 있던 **재배포 금지 고지와 원본 영상 링크를 각 문서 머리말**(H1 아래,
+  첫 H2 앞)에 둔다 — verify `분할무결성` 이 REVIEW 로 확인한다:
+  `> 원본 영상: <https://youtu.be/VIDEO_ID> (채널). 본 문서는 개인 학습용 내부 보관 자료입니다. 재배포를 금지합니다.`
+- 예전에 만든 docs/index.md 가 남아 있으면 지운다 (남아 있으면 REVIEW).
+
 ## 참조 문서 (필요 시점에 읽기)
 
 - `references/ingest-formats.md` — /ingest 의 kind 별 변환 규칙

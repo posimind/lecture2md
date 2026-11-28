@@ -5,6 +5,27 @@ course.yaml `schema_version` 을 올릴 때는 반드시 여기에 마이그레�
 
 ## Unreleased
 
+- **산출 문서가 하나면 index.md 를 만들지 않는다** (오너 결정, pstack): 24분 콘텐츠
+  영상은 문서가 한 개라 index.md 는 링크 하나짜리 페이지였고, 독자는 그것을 한 번
+  더 거쳐야 했다.
+  - `output.index` 기본값이 `true` → **`auto`**: 챕터 문서가 2개 이상일 때만(챕터가
+    2개 이상이거나 한 챕터가 크기로 분할될 때) 만든다. `true`/`false` 를 명시하면 그
+    값. 판정은 `l2m.py index-policy` (`index_policy()` — merge 와 verify 가 공유).
+    **기존 단일 문서 워크스페이스는 설정을 바꾸지 않아도 auto 가 되어** verify 가
+    남은 index.md·머리말 고지 누락을 REVIEW 로 알린다. 지금 형태를 유지하려면
+    `output.index: true`.
+  - index 를 만들지 않으면 네비게이션 줄에서 `[목차]` 를 빼고(단일 문서는 줄 자체를
+    생략), index 에 있던 재배포 금지 고지와 원본 영상 링크를 각 문서 머리말(첫 H2
+    앞)에 둔다.
+  - verify `분할무결성`: index 가 꺼져 있으면(auto 로 꺼진 경우 포함) "상단 index
+    링크 없음" REVIEW 를 건너뛴다 — 전에는 `index: false` 여도 떴다. 대신 각 문서
+    머리말의 고지·원본 영상 링크와 남아 있는 index.md 를 REVIEW 로 본다. index 를
+    만드는 경우는 SKILL.md 가 "기계 검증" 이라 적어 두고 실제로는 보지 않던 index.md
+    의 고지를 REVIEW 로 확인한다.
+  - pstack 손 변환 상태(index.md 삭제, `index: false`, 고지·링크를 머리말로) 사본이
+    새 verify 를 통과한다(기존 분량 REVIEW 만) — `index: auto` 로 바꿔도 같다.
+  - 회귀 테스트 [39].
+
 - **docs 에서 원시 HTML 제거 — HTML 을 끈 뷰어에서 기계용 조각이 보이던 문제**
   (오너 제보, pstack 실사용): merge 가 만든 문서 한 개에 HTML 조각이 100개 있었다
   (`<a id>` 26 · 헤더 끝 `<!-- v=1 t=N -->` 26 · `<!-- src: … -->` 42 · 표 안

@@ -1224,6 +1224,108 @@ else
   printf '  \033[1;31m✗\033[0m sections-sync 결과 불일치\n'
 fi
 
+echo "[39] output.index: auto — 챕터 문서가 하나면 index.md 를 만들지 않는다"
+# 문서 하나짜리 강좌의 index.md 는 링크 하나짜리 페이지다. auto 는 챕터 문서가 2개
+# 이상일 때만 index 를 요구하고, 없을 때는 고지·원본 영상 링크를 문서 머리말에서 찾는다.
+fresh idx_multi
+TOTAL=$((TOTAL + 1))
+set +e; out=$(uv run --quiet "$L2M" -C "$WS" index-policy 2>/dev/null); set -e
+if python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d["mode"]=="auto" and d["index"] and len(d["docs"])==2 else 1)' "$out"; then
+  printf '  \033[1;32m✓\033[0m 기본값 auto + 문서 2개 → index 생성\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 문서 2개인데 index 판정 false\n'; echo "$out"
+fi
+rm "$WS/docs/index.md"
+expect 2 "문서 2개인데 index.md 없음 → FAIL" uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+
+fresh idx_single
+# 두 문서를 한 문서로 합치고(split: chapter) index 를 지운 뒤, 고지·원본 링크를 머리말로
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+ws = pathlib.Path(sys.argv[1]); docs = ws / "docs"
+a = (docs / "ch1-01-overview.md").read_text()
+b = (docs / "ch1-02-deep-dive.md").read_text()
+body = a[a.index("## 개요 Overview"):] + "\n" + b[b.index("## 심화 Deep Dive"):]
+head = ("# ch1 — Fixture\n\n"
+        "> 원본 영상: <https://youtu.be/FIXTURE0001> (fixture). "
+        "본 문서는 개인 학습용 내부 보관 자료입니다. 재배포를 금지합니다.\n\n")
+(docs / "ch1-01-overview.md").write_text(head + body)
+(docs / "ch1-02-deep-dive.md").unlink()
+(docs / "index.md").unlink()
+y = ws / "course.yaml"
+y.write_text(y.read_text().replace("split: section", "split: chapter"))
+EOF
+TOTAL=$((TOTAL + 1))
+set +e; out=$(uv run --quiet "$L2M" -C "$WS" index-policy 2>/dev/null); set -e
+if python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d["mode"]=="auto" and not d["index"] else 1)' "$out"; then
+  printf '  \033[1;32m✓\033[0m 챕터 1개·문서 1개 → index 만들지 않음\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 단일 문서인데 index 판정 true\n'; echo "$out"
+fi
+expect 0 "index 없음 + 머리말 고지·링크 → PASS (상단 index 링크 REVIEW 없음)" \
+  uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+cp "$WS/docs/ch1-01-overview.md" "$TMP/idx_single.md"
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "docs" / "ch1-01-overview.md"
+p.write_text("\n".join(l for l in p.read_text().splitlines() if not l.startswith("> 원본 영상")) + "\n")
+EOF
+expect 1 "머리말 고지·링크 누락 → REVIEW" uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+TOTAL=$((TOTAL + 1))
+set +e; out=$(uv run --quiet "$VERIFY" ch1 --workspace "$WS" 2>&1); set -e
+if grep -q 'REVIEW.*머리말에 재배포 금지 고지 없음' <<<"$out" && grep -q 'REVIEW.*원본 영상 링크 없음' <<<"$out"; then
+  printf '  \033[1;32m✓\033[0m REVIEW 원인이 머리말의 고지·원본 영상 링크\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m REVIEW 원인 불일치\n'; echo "$out"
+fi
+cp "$TMP/idx_single.md" "$WS/docs/ch1-01-overview.md"
+printf '# 목차\n\n> 재배포를 금지합니다.\n\n- [문서](ch1-01-overview.md)\n' > "$WS/docs/index.md"
+expect 1 "index 를 안 만드는 강좌에 남은 index.md → REVIEW" uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "course.yaml"
+p.write_text(p.read_text().replace("split: chapter", "split: chapter\n  index: true"))
+EOF
+TOTAL=$((TOTAL + 1))
+set +e; out=$(uv run --quiet "$L2M" -C "$WS" index-policy 2>/dev/null); set -e
+if python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d["mode"]=="explicit" and d["index"] else 1)' "$out"; then
+  printf '  \033[1;32m✓\033[0m output.index: true 명시 → 단일 문서라도 index 사용\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 명시값을 따르지 않음\n'; echo "$out"
+fi
+expect 1 "index: true 인데 문서 상단 목차 링크 없음 → REVIEW" uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "docs" / "ch1-01-overview.md"
+p.write_text("[목차](index.md)\n\n" + p.read_text())
+EOF
+expect 0 "index: true + 목차 링크 → PASS" uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+
+fresh idx_false
+# 문서 2개라도 index: false 를 명시하면 index 를 요구하지 않는다 — 전에는 REVIEW 가 떴다
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+ws = pathlib.Path(sys.argv[1]); docs = ws / "docs"
+note = ("> 원본 영상: <https://youtu.be/FIXTURE0001>. "
+        "본 문서는 개인 학습용 내부 보관 자료입니다. 재배포를 금지합니다.\n\n")
+for name in ("ch1-01-overview.md", "ch1-02-deep-dive.md"):
+    p = docs / name
+    t = p.read_text().replace("[목차](index.md) | ", "").replace(" | [목차](index.md)", "")
+    i = t.index("\n## ") + 1
+    p.write_text(t[:i] + note + t[i:])
+(docs / "index.md").unlink()
+y = ws / "course.yaml"
+y.write_text(y.read_text().replace("split: section", "split: section\n  index: false"))
+EOF
+expect 0 "index: false 명시 + 문서 2개 → index 없이 PASS" uv run --quiet "$VERIFY" ch1 --workspace "$WS"
+fresh idx_bad
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+y = pathlib.Path(sys.argv[1]) / "course.yaml"
+y.write_text(y.read_text().replace("split: section", "split: section\n  index: maybe"))
+EOF
+expect 1 "output.index 잘못된 값 → validate 실패" uv run --quiet "$L2M" -C "$WS" validate
+
 echo
 echo "결과: $PASS/$TOTAL 통과"
 [[ "$PASS" == "$TOTAL" ]] || exit 1

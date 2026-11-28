@@ -101,7 +101,9 @@ output:
   max_chars_per_file: 60000    # 초과 시 가장 가까운 섹션(H2) 경계에서 분할
   filename: "{ch}-{nn}-{slug}.md"   # 예: ch1-01-lifecycle-management.md
                                # split: chapter 면 nn=01 (분할 발생 시에만 02...)
-  index: true                  # docs/index.md 목차 + 각 파일 prev/next 링크
+  index: auto                  # docs/index.md 목차 + 각 파일 prev/next 링크.
+                               # auto: 챕터 문서가 2개 이상일 때만 만든다 — 문서가 하나면
+                               # 고지·원본 영상 링크를 문서 머리말에 둔다. true/false 로 고정 가능.
   toc_depth: 2
   frame_images: diagrams       # 다이어그램·판서만 이미지, 코드는 텍스트 (§10.3)
 
