@@ -64,10 +64,12 @@ notes.md 가 없으면 중단하고 `/lecture2md:make-notes $ARGUMENTS` 를 안�
    `max_chars_per_file` (기본 60,000자)을 넘을 때만 가장 가까운 **H2 경계**에서
    추가 분할한다. `split: section` 이 명시된 경우에만 H2 단위로 분할한다.
 7. 파일명은 `output.filename` 패턴 (`{ch}-{nn}-{slug}.md`, nn은 01부터).
-   - `split: chapter` 로 분할이 없으면 `{nn}`=01 하나, `{slug}` 는 manifest
-     `sections` 의 **첫 섹션 슬러그**(= 챕터 대표 슬러그)를 쓴다.
-   - 분할이 발생하면 각 조각의 첫 섹션 고정 슬러그로 02, 03… 을 잇는다.
-   - slug 는 **manifest sections 의 고정 슬러그**를 사용한다 — 임의 생성 금지.
+   - `split: chapter` 로 분할이 없으면 `{nn}`=01 하나. `{slug}` 는 manifest
+     `doc_slug` 가 있으면 그것을, 없거나 null 이면 `sections` 의 **첫 섹션
+     슬러그**를 쓴다. (`doc_slug` 는 마크 여러 개가 합쳐진 챕터에만 있다 — 그
+     챕터의 첫 섹션은 첫 마크일 뿐이라 문서 전체를 대표하지 못한다.)
+   - 분할이 발생하면 01 은 위 규칙, 02, 03… 은 각 조각의 첫 섹션 고정 슬러그.
+   - slug 는 **manifest 의 `doc_slug`·sections 고정 슬러그**만 사용한다 — 임의 생성 금지.
    각 파일 **첫 줄**에 네비게이션 (챕터당 1파일이면 인접 **챕터** 문서를 가리킨다):
    ```markdown
    [◀ 이전](ch1-01-overview.md) | [목차](index.md) | [다음 ▶](ch3-01-xxx.md)

@@ -26,6 +26,7 @@ from l2m import (  # noqa: E402
     load_course,
     norm_text,
     parse_transcript,
+    slugify,
     ubiquitous_lines,
 )
 
@@ -97,6 +98,14 @@ def build_one(course: dict, ch_meta: dict, video_id: str) -> dict:
         except json.JSONDecodeError:
             pass
 
+    # 문서 파일명 {slug}. merge 의 기본은 첫 섹션 슬러그지만, 마크 여러 개가 합쳐진
+    # 챕터의 첫 섹션은 첫 마크일 뿐이다 — 챕터 제목(전체가 한 챕터면 영상 제목)으로.
+    # 섹션 슬러그와 달리 LLM 이 쓴 헤더가 아니라 chapters.json 에서 오므로 보존하지
+    # 않고 매번 다시 계산한다(챕터를 다시 정하면 이름도 따라가야 한다).
+    # 단일 마크 챕터는 null — 기존 강의 docs 파일명이 바뀌지 않게.
+    marks = chapter_marks(ch_meta)
+    doc_slug = slugify(ch_meta["title"]) if len(marks) > 1 else None
+
     return {
         "schema": MANIFEST_SCHEMA,
         "video": {
@@ -107,7 +116,8 @@ def build_one(course: dict, ch_meta: dict, video_id: str) -> dict:
         },
         "transcript": {"path": "transcript.txt", "ts_unit": "sec", "source": source},
         # chapter_marks: 이 챕터에 흡수된 원래 챕터 경계 (문서 안 H2 골격)
-        "chapter_marks": chapter_marks(ch_meta),
+        "chapter_marks": marks,
+        "doc_slug": doc_slug,
         "frames": frames_meta,
         "slide_timeline": align.get("slide_timeline", []),
         "unaligned": align.get("unaligned", {"frames": [], "pdf_pages": []}),

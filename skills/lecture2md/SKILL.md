@@ -32,6 +32,7 @@ description: >-
 | `video` | `{index, id, t_start, t_end}` — 챕터의 영상 구간(절대 초) |
 | `transcript` | `{path, ts_unit: "sec", source: captions\|whisper-turbo}` |
 | `chapter_marks[]` | `{title, t}` — 이 챕터에 흡수된 원래 챕터 경계 (`chapter_min_sec`). 문서 안 H2 골격의 1순위 근거 |
+| `doc_slug` | 문서 파일명 `{slug}` — 마크가 합쳐진 챕터만 챕터 제목 슬러그, 그 외 null(→ 첫 섹션 슬러그) |
 | `frames[]` | `{file, t, kind, ocr, pdf, pdf_page}` — pdf_page 는 정렬 결과. `kind` 는 결정론 1차 분류(`slide`=pdf 정렬됨 · `code`=OCR 코드 토큰 · `footage`=화면 고유 텍스트 없음 · `unknown`=열람 후보) — 이미지 채택의 확정 판단은 열람으로 |
 | `slide_timeline[]` | `{pdf, page, t_first, t_last, score}` — 페이지↔시간 조인 |
 | `unaligned` | 정렬 실패 프레임·미등장 페이지 — **삽입 금지, 사용자 확인 대상** |

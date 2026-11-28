@@ -874,6 +874,51 @@ else
   printf '  \033[1;31m✗\033[0m ocr_languages 가 Apple Vision 이 거부하는 코드를 넘김\n'
 fi
 
+echo "[32] 문서 파일명 슬러그(doc_slug): 마크가 합쳐진 챕터는 챕터 제목, 아니면 null"
+# 9분 영상의 마크 6개를 한 챕터로 합쳤더니 merge 가 '첫 섹션 슬러그 = 챕터 대표'
+# 규칙으로 영상 전체 문서에 첫 마크 이름(ch1-01-너무-뻔해-보였던-…)을 붙인 실측 사고.
+fresh docslug
+python3 - "$WS" <<'EOF'
+import sys, json, pathlib
+ws = pathlib.Path(sys.argv[1])
+(ws / "course.yaml").write_text("""schema_version: 1
+title: "Fixture 콘텐츠 영상"
+language: ko
+videos:
+  - url: "https://youtu.be/FIXTURE0001"
+content_type: talk
+chapter_min_sec: 2000
+materials: []
+""", encoding="utf-8")
+media = ws / "build" / "media"; media.mkdir(parents=True, exist_ok=True)
+(media / "info.json").write_text(json.dumps({"duration": 1800, "chapters": [
+    {"title": "여는 말", "start_time": 0},
+    {"title": "본론", "start_time": 120},
+    {"title": "맺음", "start_time": 1500},
+]}, ensure_ascii=False))
+EOF
+uv run --quiet "$ROOT/scripts/chapters.py" --workspace "$WS" >/dev/null 2>&1
+expect 0 "합쳐진 챕터 manifest 생성"     uv run --quiet "$ROOT/scripts/build_manifest.py" ch1 --workspace "$WS"
+fresh docslug_lecture
+expect 0 "단일 마크 챕터 manifest 생성"  uv run --quiet "$ROOT/scripts/build_manifest.py" ch1 --workspace "$WS"
+TOTAL=$((TOTAL + 1))
+if python3 - "$TMP" <<'EOF'
+import sys, json, pathlib
+tmp = pathlib.Path(sys.argv[1])
+talk = json.loads((tmp / "docslug" / "build" / "ch1" / "manifest.json").read_text())
+lect = json.loads((tmp / "docslug_lecture" / "build" / "ch1" / "manifest.json").read_text())
+# 합쳐진 챕터: 첫 섹션·첫 마크("여는 말")가 아니라 챕터 제목(= 영상 제목)
+# 단일 마크(강의): null → merge 는 기존대로 첫 섹션 슬러그 (기존 docs 파일명 불변)
+sys.exit(0 if talk.get("doc_slug") == "fixture-콘텐츠-영상"
+         and "doc_slug" in lect and lect["doc_slug"] is None else 1)
+EOF
+then
+  printf '  \033[1;32m✓\033[0m doc_slug: 합쳐진 챕터 = 챕터 제목 슬러그, 단일 마크 = null(기존 규칙)\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m doc_slug 불일치\n'
+  grep -h '"doc_slug"' "$TMP/docslug/build/ch1/manifest.json" "$TMP/docslug_lecture/build/ch1/manifest.json"
+fi
+
 echo
 echo "결과: $PASS/$TOTAL 통과"
 [[ "$PASS" == "$TOTAL" ]] || exit 1

@@ -5,6 +5,19 @@ course.yaml `schema_version` 을 올릴 때는 반드시 여기에 마이그레�
 
 ## Unreleased
 
+- **합쳐진 챕터의 문서 파일명이 첫 마크 이름이 되던 문제 수정** (같은 실사용에서
+  발견): 9분 영상의 마크 6개를 `chapter_min_sec` 으로 한 챕터로 합쳤더니, merge 의
+  "`{slug}` = 첫 섹션 슬러그(= 챕터 대표 슬러그)" 규칙 때문에 영상 전체 문서가
+  `ch1-01-너무-뻔해-보였던-기법이-화제가-되다.md` 처럼 첫 마크 이름을 달았다. 강의
+  챕터는 첫 섹션이 곧 챕터 주제라 성립하던 가정이다.
+  - manifest 에 `doc_slug` 추가: 마크가 2개 이상 합쳐진 챕터만 챕터 제목(전체가
+    한 챕터면 영상 제목) 슬러그, 그 외 null. 섹션 슬러그와 달리 chapters.json 에서
+    결정론으로 나오므로 보존하지 않고 manifest 를 만들 때마다 다시 계산한다.
+  - merge 는 `doc_slug` 가 있으면 쓰고, 없거나 null 이면 기존대로 첫 섹션 슬러그 —
+    **기존 강의 워크스페이스의 docs 파일명은 바뀌지 않는다.** 이미 만든 talk 문서는
+    `build_manifest.py chN` 으로 manifest 를 다시 만든 뒤 파일명·index 링크를 고친다.
+  - 회귀 테스트 [32].
+
 - **영어 영상에서 ocr 단계가 죽던 버그 수정** (첫 `language: en` 실사용에서 발견):
   `ocr_frames.py` 가 `language` 가 `ko` 가 아니면 값을 그대로 Apple Vision 에
   넘겨 `["en", "en-US"]` → ocrmac `ValueError: Invalid language preference` 로
