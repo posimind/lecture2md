@@ -12,14 +12,19 @@ uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" validate
 uv run "${CLAUDE_PLUGIN_ROOT}/scripts/verify_checks.py" $ARGUMENTS
 ```
 
-검사 항목: 원본불변 / 분할무결성(과분할 포함) / 앵커형식 / provenance / 전사품질 /
-분량·커버리지 / 프레임활용 / 시크릿 / 하드랩 / 실습완성.
+검사 항목: 원본불변 / 분할무결성(과분할·없는 헤더 앵커로 가는 링크 포함) / 앵커형식 /
+provenance / 전사품질 / 분량·커버리지 / 프레임활용 / 시크릿 / 하드랩 /
+원시HTML·숨김주석 / 실습완성.
+`원시HTML` 은 docs·index 의 `<a id>`·`<!-- -->`·태그(펜스·인라인 코드 밖)를,
+`숨김주석` 은 렌더링에 노출되는 `[//]: # (…)` (괄호 미이스케이프, 문단에 붙음)를
+FAIL 로 잡는다.
 `실습완성` 은 완성본 존재·잔여 빈칸·본문 통합(FAIL) 외에 **구문 오류(FAIL)**,
 미정의 이름·잔여 의심 셀, **근거 표식 없는 셀·표식 없는 추정 문구·`[화면]`
 주장인데 OCR 에 없는 문구**(`l2m.py fill-audit`), 맥락 작성/영상과 다름 셀의
 **가시 경고(`> ⚠️`) 누락**, 실행 출력 미반영(각 REVIEW)까지 본다.
 - **exit 2 (FAIL)**: 결과를 보고하고 **2단으로 진행하지 말라.** 원인별 수정
-  주체를 안내 (문서 결함·하드랩·과분할 → `/lecture2md:merge` 재실행,
+  주체를 안내 (원시 HTML 이 든 기존 문서 → `l2m.py migrate-html` (merge 재실행 없이
+  손 편집 보존), 문서 결함·하드랩·과분할 → `/lecture2md:merge` 재실행,
   실습완성(미실행·잔여 빈칸·구문 오류·본문 미통합) → `/lecture2md:fill-materials`
   후 make-notes·merge 재실행, 원본 오염 → 사용자 확인).
 - REVIEW 중 근거 표식·추정 문구는 fill-materials 가, 가시 경고·출력 반영은
@@ -32,7 +37,7 @@ uv run "${CLAUDE_PLUGIN_ROOT}/scripts/verify_checks.py" $ARGUMENTS
 기계로 판단 불가한 의미 검사만 수행한다:
 
 1. **[통합누락]** `{{paths.build}}/$ARGUMENTS/ingested/*.md` 각 자료의 핵심
-   내용이 docs/ 문서에 실제로 반영됐는지 **의미 대조** (provenance 주석
+   내용이 docs/ 문서에 실제로 반영됐는지 **의미 대조** (provenance 숨김 주석
    존재만으로 판단하지 말고 내용 기준). 반영 안 된 자료·섹션을 나열.
 2. **[정합성]** transcript 에서 5~8개 구간을 표본 추출해 해당 docs 서술과
    대조. 사실 왜곡·수치 오류·코드 불일치 의심 구간을 표시.

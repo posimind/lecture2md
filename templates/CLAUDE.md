@@ -26,9 +26,13 @@ preprocess.sh all          # 터미널에서 — 다운로드·전사·정렬 (�
 ## 계약 요약
 
 - 전처리 산출물은 `build/chN/manifest.json` 으로만 소비 (파일명 파싱 금지).
-- 섹션 앵커: `## 제목 <!-- v=1 t=3734 -->` + 다음 줄 `[▶ 1:02:14](https://youtu.be/ID?t=3734)`
-- 슬러그는 manifest 고정 — `l2m.py sections-sync` 로만 갱신.
-- 통합 블록마다 `<!-- src: ... -->` provenance 주석.
+- 섹션 앵커: `## 제목` + 다음 줄 `[▶ 1:02:14](https://youtu.be/ID?t=3734)` (▶ 링크가 섹션 시간의 정본)
+- **docs 에 원시 HTML 금지** — `<a id>`·`<!-- -->` 는 HTML 을 끈 뷰어에서 글자로 보인다.
+  기존 문서는 `l2m.py migrate-html` 로 옮긴다.
+- 문서 안 링크는 헤더 자동 앵커(GFM) — `l2m.py anchors <문서.md>` 의 id.
+  파일명 슬러그는 manifest 고정 — `l2m.py sections-sync` 로만 갱신.
+- 통합 블록 뒤마다 `[//]: # (src: ...)` provenance 숨김 주석 (빈 줄로 분리, 괄호가
+  있으면 `[//]: # "src: … (…)"`).
 - **docs/ 는 챕터당 1파일** (`output.split: chapter`). 크기가
   `max_chars_per_file` 을 넘을 때만 H2 경계에서 추가 분할.
 - **한 문단 = 한 줄, 한 리스트 항목 = 한 줄** — 문단을 80자·화면 폭으로 끊지

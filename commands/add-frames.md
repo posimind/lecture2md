@@ -6,9 +6,10 @@ argument-hint: "chN"
 # /lecture2md:add-frames $ARGUMENTS
 
 make-notes 를 다시 돌리지 않고, **완성된 docs/ 문서에 프레임 이미지만
-증분 삽입**한다. 앵커 계약 덕분에 가능하다 — 섹션 헤더의 `<!-- v=N t=N -->`
-과 manifest `frames[].t` 가 같은 절대 타임라인을 쓰므로 삽입 위치가
-결정론적으로 정해진다.
+증분 삽입**한다. 앵커 계약 덕분에 가능하다 — 섹션 헤더 바로 아래 ▶ 링크의 `t`
+(예외적으로 `[//]: # (v=N t=N)`)와 manifest `frames[].t` 가 같은 절대 타임라인을
+쓰므로 삽입 위치가 결정론적으로 정해진다. 섹션 시간 목록은
+`l2m.py anchors <문서.md>` 의 `t` 로 확인한다.
 
 ## 진입 검증 (필수)
 
@@ -35,8 +36,11 @@ uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" get output.frame_images
    docs 파일을 찾아, 섹션 안에서 해당 내용을 다루는 문단 근처에 삽입:
    ```markdown
    ![<이미지가 말하는 바 요약>](assets/frames/chN/t<초>.jpg)
-   <!-- src: frame v=1 t=<초> -->
+
+   [//]: # (src: frame v=1 t=<초>)
    ```
+   이미지 줄과 출처 숨김 주석 사이, 그리고 앞뒤 블록과의 사이는 빈 줄로 뗀다
+   (붙이면 글자로 노출된다 — verify `숨김주석` FAIL).
    프레임 원본은 `{{paths.build}}/chN/frames/` 에서
    `{{paths.assets}}/frames/chN/t<초>.jpg` 로 복사한다.
 4. **notes.md 미러링**: 같은 이미지 블록을 `{{paths.build}}/chN/notes.md` 의
