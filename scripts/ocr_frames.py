@@ -27,6 +27,24 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from l2m import find_workspace, load_course, die, ocr_dedup  # noqa: E402
 
+# course.yaml language 는 whisper --language 용 ISO 639-1 코드(en, ko …)다.
+# Apple Vision 은 BCP-47 로케일(en-US, ko-KR …)만 받아 그대로 넘기면 ValueError.
+VISION_LOCALES = {
+    "ko": "ko-KR", "en": "en-US", "ja": "ja-JP", "zh": "zh-Hans",
+    "fr": "fr-FR", "de": "de-DE", "es": "es-ES", "it": "it-IT",
+    "pt": "pt-BR", "ru": "ru-RU",
+}
+
+
+def ocr_languages(lang: str) -> list[str]:
+    """OCR 언어 우선순위 — 강좌 언어 + 영어(코드·UI 화면용), 중복 없이."""
+    primary = lang if "-" in lang else VISION_LOCALES.get(lang)
+    if primary is None:
+        print(f"경고: OCR 로케일을 모르는 language '{lang}' — en-US 로만 인식",
+              file=sys.stderr)
+        primary = "en-US"
+    return list(dict.fromkeys([primary, "en-US"]))
+
 
 def make_ocr(languages: list[str]):
     try:
@@ -62,10 +80,7 @@ def main():
     ws = find_workspace(args.workspace)
     course = load_course(ws)
     build = Path(course["paths"]["build"])
-    lang = course.get("language", "ko")
-    languages = ["ko-KR", "en-US"] if lang == "ko" else [f"{lang}", "en-US"]
-
-    ocr, engine = make_ocr(languages)
+    ocr, engine = make_ocr(ocr_languages(course.get("language", "ko")))
 
     ch_dirs = (
         [build / c for c in args.chapters]

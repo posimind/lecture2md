@@ -5,6 +5,18 @@ course.yaml `schema_version` 을 올릴 때는 반드시 여기에 마이그레�
 
 ## Unreleased
 
+- **영어 영상에서 ocr 단계가 죽던 버그 수정** (첫 `language: en` 실사용에서 발견):
+  `ocr_frames.py` 가 `language` 가 `ko` 가 아니면 값을 그대로 Apple Vision 에
+  넘겨 `["en", "en-US"]` → ocrmac `ValueError: Invalid language preference` 로
+  전처리가 ocr 에서 중단됐다. `language` 는 whisper `--language` 용 ISO 639-1
+  코드이고 Vision 은 BCP-47 로케일만 받는다. `ocr_languages()` 가 짧은 코드를
+  로케일로 바꾸고(en→en-US, ja→ja-JP …), 중복을 없애고, 모르는 코드는 경고 후
+  en-US 로만 인식한다. 회귀 테스트 [31].
+  - 같은 실사용에서 관찰(미수정): `talk` 의 `sample_every_sec` 기본 0 은 화면
+    공유 위주 영상(파일 트리·터미널 출력 투어)에서 장면 전환이 거의 없어 9분
+    영상의 유효 프레임이 2장뿐이었다. 워크스페이스에서 10초로 올리자 30장이 되고
+    고유명사(Sandcastle, ~/repos/ai/skills 등) 근거가 확보됐다. 기본값 재검토 후보.
+
 - **분량 상한을 맞추려 본문을 깎는 루프를 끊었다** (talk 실측 검증에서 발견):
   설치된 플러그인으로 20분 콘텐츠 영상을 헤드리스 배치로 돌리자 문서 품질은
   좋았지만(verify PASS, 챕터 마크 5개 → H2 5개, footage 프레임 열람 0, 화면 자막을

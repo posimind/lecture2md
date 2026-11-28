@@ -854,6 +854,26 @@ else
 fi
 expect 0 "verify 도 같은 측정 — 마크업만 늘린 노트는 PASS" uv run --quiet "$VERIFY" ch1 --workspace "$WS"
 
+echo "[31] OCR 언어: course.yaml language(ISO 639-1) → Apple Vision 로케일"
+# language 는 whisper --language 용 짧은 코드(en, ko …)인데 Apple Vision 은 en-US·ko-KR
+# 같은 로케일만 받는다. language: en 영어 영상에서 ["en", "en-US"] 가 넘어가
+# ValueError 로 ocr 단계가 죽은 실측 사고의 재현.
+TOTAL=$((TOTAL + 1))
+if python3 - "$ROOT" <<'EOF'
+import sys
+sys.path.insert(0, f"{sys.argv[1]}/scripts")
+from ocr_frames import ocr_languages, VISION_LOCALES
+cases = {"ko": ["ko-KR", "en-US"], "en": ["en-US"], "ja": ["ja-JP", "en-US"],
+         "zh-Hant": ["zh-Hant", "en-US"], "xx": ["en-US"]}
+ok = all(ocr_languages(k) == v for k, v in cases.items())
+sys.exit(0 if ok and all("-" in v for v in VISION_LOCALES.values()) else 1)
+EOF
+then
+  printf '  \033[1;32m✓\033[0m ocr_languages: 짧은 코드 → 로케일, 중복 없음, 모르는 코드는 en-US 만\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m ocr_languages 가 Apple Vision 이 거부하는 코드를 넘김\n'
+fi
+
 echo
 echo "결과: $PASS/$TOTAL 통과"
 [[ "$PASS" == "$TOTAL" ]] || exit 1
