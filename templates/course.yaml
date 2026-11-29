@@ -135,9 +135,10 @@ models:
 
 verify:
   # notes_ratio: [0.5, 0.7]    # notes 글자수 / transcript 글자수 허용 범위.
-                               # 생략하면 content_type 기본값 — talk 0.4~0.75,
+                               # 생략하면 content_type 기본값 — talk 0.4~2.0,
                                # 그 외 0.5~0.7 (대본 있는 콘텐츠 영상은 전사가 조밀해
-                               # 강의와 같은 하한을 요구하면 전사 재작성이 된다)
+                               # 강의와 같은 하한을 요구하면 전사 재작성이 되고, 화면
+                               # 정보를 산문으로 옮기면 전사보다 길어진다)
   coverage_bucket_min: 5       # 10분 버킷 기준 최소 커버 버킷 수
   # allow_html_tags: []        # docs 에 허용할 원시 HTML 태그 (기본 없음 — verify 원시HTML FAIL).
                                # HTML 을 끈 뷰어(markdown-it html:false 등)에서는 허용한

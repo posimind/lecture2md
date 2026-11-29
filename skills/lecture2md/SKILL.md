@@ -116,7 +116,8 @@ docs/ 는 HTML 을 끈 뷰어(markdown-it `html: False` 등)에서도 읽힌다.
   notes_ratio 하한보다 우선한다 — 분량을 채우려 지어내는 것이 최악의 실패다.
   전사 품질은 `transcript_qa.py chN` 으로 기계 판정한다 (exit 2 = 생성 금지).
 - **요약 금지, 상세 서술**: notes_ratio (notes 본문 글자수/transcript 글자수)
-  0.5~0.7 (talk 은 0.4~0.75 — 대본 있는 콘텐츠 영상은 전사가 이미 조밀하다).
+  0.5~0.7 (talk 은 0.4~2.0 — 대본 있는 콘텐츠 영상은 전사가 이미 조밀하고, 화면
+  정보를 산문으로 옮기면 전사보다 길어진다).
   하한 미달은 요약으로의 퇴화. 정본은 course.yaml `verify.notes_ratio`.
   본문은 ▶ 링크·숨김 주석·이미지 줄을 뺀 글자로 잰다(`l2m.py notes-ratio`) —
   근거 표기를 성실히 할수록 분량이 늘어 보이면 안 되기 때문이다. talk 는 화면 원문
