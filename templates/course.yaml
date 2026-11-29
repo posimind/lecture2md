@@ -28,12 +28,20 @@ transcript:
                                # 후보는 transcript_qa.py 가 불량 판정 시 출력한다.
 domain_glossary: []            # 도메인 용어 표기 고정 (예: [AUTOSAR, ara::com])
 chapters: auto                 # auto: ①YouTube챕터 ②pdf목차 ③LLM제안+사용자확정
-                               # 수동: [{title: "...", t_start: 0}, ...]
+                               # 수동(최우선): [{title: "...", t_start: 0}, ...]
+                               # 제목만 고정: t_start 없이 [{title: "..."}, {title: ~}, ...]
+                               #   경계는 auto 결과 그대로, 확정된 챕터 순서대로 제목만
+                               #   덮어쓴다(~ = 자동 제목). chapters 단계가 다시 돌아도
+                               #   유지된다 — 고친 뒤 preprocess.sh --stage chapters,
+                               #   --stage split, --stage manifest 순으로 다시 돌린다
 chapter_min_sec: 0             # 이보다 짧은 챕터는 이웃에 흡수 (0 = 끔).
                                # 강의 챕터는 수십 분이라 보통 0 이지만, 콘텐츠 영상의
                                # YouTube 챕터 마크는 30초~몇 분이라 그대로 두면 문장
                                # 몇 줄짜리 문서가 생긴다. 흡수된 경계는 manifest
                                # chapter_marks 로 남아 문서 안 H2 골격이 된다.
+                               # 합쳐진 챕터의 제목 = 원래 마크 중 가장 긴 것의 제목
+                               # (오프닝·인트로·마무리 같은 일반 제목 제외). 문서 전체를
+                               # 대표하지 못하면 위 "제목만 고정" 으로 바꾼다.
 content_type: mixed            # code | theory | mixed | talk — make-notes 절차 분기
                                # talk: 부속 자료 없이 화자의 진행만으로 굴러가는
                                # 기술 콘텐츠 (해설·분석·발표·리뷰·인터뷰)

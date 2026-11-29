@@ -6,6 +6,7 @@
 """챕터 경계 확정 — §7.2 의 3단계 폴백.
 
 1. course.yaml chapters: 수동 목록      → 즉시 확정
+   (t_start 없이 title 만 나열하면 경계는 2~4 를 따르고 제목만 고정)
 2. YouTube 챕터 메타데이터(info.json)    → 즉시 확정
 3. 슬라이드 pdf 목차(TOC) + 전사 유사도  → 제안(proposed) 후 사용자 확인
 4. 둘 다 없으면 LLM 분할 프롬프트 생성    → 사용자/세션이 제안 작성 후 확인
@@ -28,6 +29,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from l2m import (  # noqa: E402
+    CourseError,
+    chapter_settings,
     clip_span,
     die,
     find_workspace,
@@ -46,7 +49,8 @@ def load_info(build: Path) -> dict:
 
 
 def finalize(build: Path, source: str, chapters: list[dict], duration: int,
-             ranges: list | None = None, min_sec: int = 0, title: str = "") -> None:
+             ranges: list | None = None, min_sec: int = 0, title: str = "",
+             titles: list[str | None] | None = None) -> None:
     ranges = ranges or []
     chapters = sorted(chapters, key=lambda c: c["t_start"])
     for i, ch in enumerate(chapters):
@@ -82,6 +86,28 @@ def finalize(build: Path, source: str, chapters: list[dict], duration: int,
     if len(chapters) == 1 and title and len(chapters[0]["marks"]) > 1:
         chapters[0]["title"] = title
 
+    # course.yaml chapters: [{title}, …] — 경계는 자동 결과 그대로, 제목만 사용자가
+    # 고정한다. 자동 규칙은 마크 이름 중에서만 고를 수 있어 문서 전체를 대표하는
+    # 제목을 만들지 못한다. 제안 파일을 고쳐 --confirm 하는 길은 chapters 단계가
+    # 다시 돌면(--force·전사 변경) 되돌아가지만, course.yaml 은 매번 다시 적용된다.
+    if titles is not None:
+        if len(titles) != len(chapters):
+            print(f"자동 확정 결과 ({source}): {len(chapters)}개")
+            for i, ch in enumerate(chapters):
+                print(f"    ch{i + 1}  [{ch['t_start']:>6}s ~ {ch['t_end']:>6}s]  {ch['title']}")
+            die(f"course.yaml chapters: 제목 {len(titles)}개 ≠ 확정된 챕터 {len(chapters)}개 — "
+                "경계(YouTube 챕터·chapter_min_sec·ignore_ranges)가 바뀌었거나 목록이 "
+                "틀렸습니다. 위 목록 순서대로 제목을 다시 적으세요 (자동 제목을 둘 자리는 title: ~)")
+        fixed = 0
+        for ch, t in zip(chapters, titles):
+            if t and t != ch["title"]:
+                ch["title"] = t
+                fixed += 1
+        if any(titles):
+            source += "+titles"
+            print(f"course.yaml chapters: 제목 고정 {sum(1 for t in titles if t)}개 적용 "
+                  f"(자동 제목과 다른 것 {fixed}개)")
+
     for i, ch in enumerate(chapters):
         ch["id"] = f"ch{i + 1}"
     out = {"source": source, "confirmed": True, "chapters": chapters}
@@ -95,16 +121,12 @@ def finalize(build: Path, source: str, chapters: list[dict], duration: int,
         print(f"  {ch['id']:>5}  [{ch['t_start']:>6}s ~ {ch['t_end']:>6}s]  {ch['title']}{extra}")
 
 
-def from_manual(course: dict, duration: int) -> list[dict] | None:
-    manual = course.get("chapters")
-    if manual == "auto" or not manual:
-        return None
-    chapters = []
-    for c in manual:
-        if not isinstance(c, dict) or "title" not in c or "t_start" not in c:
-            die("course.yaml chapters: 항목은 {title, t_start(초)} 형식이어야 합니다")
-        chapters.append({"title": c["title"], "t_start": int(c["t_start"])})
-    return chapters
+def chapter_config(course: dict) -> tuple[list[dict] | None, list[str | None] | None]:
+    """course.yaml chapters: → (수동 경계 | None, 제목 고정 | None)."""
+    try:
+        return chapter_settings(course.get("chapters"))
+    except CourseError as e:
+        die(f"course.yaml {e}")
 
 
 def from_youtube(info: dict) -> list[dict] | None:
@@ -182,6 +204,7 @@ def main():
     ranges = ignore_ranges(course)
     min_sec = course["chapter_min_sec"]
     title = course.get("title") or info.get("title") or ""
+    manual, titles = chapter_config(course)
 
     if args.confirm:
         if not proposed_path.exists():
@@ -191,11 +214,10 @@ def main():
         if bad:
             die(f"t_start 가 비어 있는 챕터 {len(bad)}개 — 제안 파일을 편집해 채우세요")
         finalize(build, prop["source"] + "+confirmed", prop["chapters"], duration, ranges,
-                 min_sec, title)
+                 min_sec, title, titles)
         return
 
-    # 1) 수동 지정 최우선
-    manual = from_manual(course, duration)
+    # 1) 수동 지정 최우선 (경계까지 — 제목만 고정한 목록은 2~4 의 결과에 적용)
     if manual:
         finalize(build, "manual", manual, duration, ranges, min_sec, title)
         return
@@ -203,7 +225,7 @@ def main():
     # 2) YouTube 챕터 메타데이터 → 그대로 사용
     yt = from_youtube(info)
     if yt:
-        finalize(build, "youtube", yt, duration, ranges, min_sec, title)
+        finalize(build, "youtube", yt, duration, ranges, min_sec, title, titles)
         return
 
     # 3) pdf 목차 + 전사 매칭 → 제안 (자동 확정 금지)

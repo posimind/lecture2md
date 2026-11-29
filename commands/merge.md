@@ -93,6 +93,9 @@ docs 는 HTML 을 끈 뷰어에서도 읽힌다 — 원시 HTML 은 `&lt;a id=�
      챕터의 첫 섹션은 첫 마크일 뿐이라 문서 전체를 대표하지 못한다.)
    - 분할이 발생하면 01 은 위 규칙, 02, 03… 은 각 조각의 첫 섹션 고정 슬러그.
    - slug 는 **manifest 의 `doc_slug`·sections 고정 슬러그**만 사용한다 — 임의 생성 금지.
+   - `doc_slug` 가 있으면 문서 H1 도 manifest `title` 이다. notes.md 의 H1 이 다르면
+     (챕터 제목을 make-notes 뒤에 다시 정한 경우) 병합하면서 `title` 로 맞춘다 —
+     verify `제목` 이 파일명·H1 불일치를 REVIEW 로 잡는다.
    각 파일 **첫 줄**에 네비게이션 (챕터당 1파일이면 인접 **챕터** 문서를 가리킨다):
    ```markdown
    [◀ 이전](ch1-01-overview.md) | [목차](index.md) | [다음 ▶](ch3-01-xxx.md)

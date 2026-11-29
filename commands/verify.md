@@ -12,9 +12,11 @@ uv run "${CLAUDE_PLUGIN_ROOT}/scripts/lib/l2m.py" validate
 uv run "${CLAUDE_PLUGIN_ROOT}/scripts/verify_checks.py" $ARGUMENTS
 ```
 
-검사 항목: 원본불변 / 분할무결성(과분할·없는 헤더 앵커로 가는 링크 포함) / 앵커형식 /
-provenance / 전사품질 / 분량·커버리지 / 프레임활용 / 문체 / 시크릿 / 하드랩 /
+검사 항목: 원본불변 / 분할무결성(과분할·없는 헤더 앵커로 가는 링크 포함) / 제목 /
+앵커형식 / provenance / 전사품질 / 분량·커버리지 / 프레임활용 / 문체 / 시크릿 / 하드랩 /
 원시HTML·숨김주석 / 실습완성.
+`제목` 은 마크가 합쳐진 챕터(manifest `doc_slug`)의 파일명·H1 이 챕터 제목(manifest
+`title`)과 다르면 REVIEW 다 (챕터 제목을 다시 정한 뒤 merge 를 다시 돌리지 않은 경우).
 `원시HTML` 은 docs·index 의 `<a id>`·`<!-- -->`·태그(펜스·인라인 코드 밖)를,
 `숨김주석` 은 렌더링에 노출되는 `[//]: # (…)` (괄호 미이스케이프, 문단에 붙음)를
 FAIL 로 잡는다.
