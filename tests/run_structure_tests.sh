@@ -772,8 +772,8 @@ media = ws / "build" / "media"; media.mkdir(parents=True, exist_ok=True)
 ]}, ensure_ascii=False))
 EOF
 TOTAL=$((TOTAL + 1))
-if [[ "$(uv run --quiet "$L2M" -C "$WS" get verify.notes_ratio)" == "[0.4, 0.75]" ]]; then
-  printf '  \033[1;32m✓\033[0m talk 기본 notes_ratio = 0.4~0.75\n'; PASS=$((PASS + 1))
+if [[ "$(uv run --quiet "$L2M" -C "$WS" get verify.notes_ratio)" == "[0.4, 2.0]" ]]; then
+  printf '  \033[1;32m✓\033[0m talk 기본 notes_ratio = 0.4~2.0\n'; PASS=$((PASS + 1))
 else
   printf '  \033[1;31m✗\033[0m talk 기본 notes_ratio 불일치\n'
 fi
@@ -1624,7 +1624,7 @@ expect 1 "t_start 가 일부만 있는 chapters: → validate 실패" uv run --q
 
 echo "[41] talk notes_ratio 는 화면 원문을 세지 않는다 (출처 프레임 OCR 과 대조)"
 # 실측(mattpocock-skills): GitHub SKILL.md 영문 인용·라벨 표·터미널 화면이 노트에 그대로
-# 실려 talk 상한 0.75 를 구조적으로 넘었다(2.12·2.71). 전사에서 오지 않은 글자다. 단,
+# 실려 당시 talk 상한 0.75 를 구조적으로 넘었다(2.12·2.71). 전사에서 오지 않은 글자다. 단,
 # 블록 종류만으로 빼면 LLM 이 정리한 표·🎙 해석까지 빠져 분량 팽창을 숨긴다 — 출처가
 # 가리키는 프레임 OCR 과 줄 단위로 겹치는 것만 뺀다.
 fresh screenratio
@@ -1717,13 +1717,23 @@ ratio("talk")
 want = len("\n".join(dropped)) + 1
 ok = ok and talk["screen_chars"] > 0 and abs(talk["screen_chars"] - want) <= len(dropped) \
     and talk["prose_chars"] + talk["screen_chars"] == lect["prose_chars"] \
-    and lect["screen_chars"] == 0 and talk["verdict"] == "ok" and lect["ratio"] > 0.75
+    and lect["screen_chars"] == 0 and talk["verdict"] == "ok" and lect["verdict"] == "high"
+# 기본 범위: talk 0.4~2.0 (오너 결정), 강의는 0.5~0.7 그대로
+ok = ok and talk["band"] == [0.4, 2.0] and lect["band"] == [0.5, 0.7]
+# course.yaml 에 직접 적은 범위가 기본값보다 우선한다 (옛 talk 값을 적어 둔 워크스페이스)
+y = ws / "course.yaml"
+base = y.read_text()
+y.write_text(base + "verify:\n  notes_ratio: [0.4, 0.75]\n")
+pinned = json.loads(subprocess.run(["uv", "run", "--quiet", f"{root}/scripts/lib/l2m.py", "-C", str(ws),
+                                    "notes-ratio", "ch1"], capture_output=True, text=True).stdout)
+y.write_text(base)
+ok = ok and pinned["band"] == [0.4, 0.75]
 if not ok:
     print(dropped, talk, lect, file=sys.stderr)
 sys.exit(0 if ok else 1)
 EOF
 then
-  printf '  \033[1;32m✓\033[0m talk: OCR 과 겹치는 원문 인용·코드 블록만 제외, 정리 표·🎙·출처 불일치 인용은 센다 / 강의 측정은 불변\n'; PASS=$((PASS + 1))
+  printf '  \033[1;32m✓\033[0m talk: OCR 과 겹치는 원문 인용·코드 블록만 제외, 정리 표·🎙·출처 불일치 인용은 센다 / 강의 측정은 불변 / 기본 범위 talk 0.4~2.0·강의 0.5~0.7, 명시값 우선\n'; PASS=$((PASS + 1))
 else
   printf '  \033[1;31m✗\033[0m 화면 원문 제외 판정 불일치\n'
 fi

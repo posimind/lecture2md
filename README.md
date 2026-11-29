@@ -221,7 +221,7 @@ build/
 |---|---|---|
 | ingest | `build/ch1/ingested/*.md` (출처 숨김 주석 포함) | 미배정 자료 보고 여부 |
 | fill-materials | `build/ch1/practice_filled.ipynb` + `ingested/notebook-*.md` | 영상 근거 주석, 정규화 md 생성 여부 |
-| make-notes | `build/ch1/notes.md` + manifest `sections` 슬러그 고정 | `l2m.py notes-ratio ch1` 범위(강의 0.5~0.7 · talk 0.4~0.75), 프레임 이미지 채택 목록(A 시각 구조 · B 시연 과정·결과 화면) |
+| make-notes | `build/ch1/notes.md` + manifest `sections` 슬러그 고정 | `l2m.py notes-ratio ch1` 범위(강의 0.5~0.7 · talk 0.4~2.0), 프레임 이미지 채택 목록(A 시각 구조 · B 시연 과정·결과 화면) |
 | merge | `docs/ch1-*.md`, `docs/index.md`(문서 2개 이상일 때), `docs/assets/` | 챕터당 1파일 여부·네비게이션 링크·하드 랩 없음·원시 HTML 없음·문체(`style.register`) 통일 |
 | verify | `build/logs/verify-ch1.json`, `review-ch1.md` | **exit 0 PASS / 1 REVIEW / 2 FAIL** |
 
@@ -317,7 +317,7 @@ bash /path/to/lecture2md/scripts/run_batch.sh ch2 ch7        # [--yes: 프롬프
 | yt-dlp 다운로드 실패 | fetch 가 원인(연령 제한/멤버십/비공개/지역)을 구분 보고 — `--cookies-from-browser` 인증 안내 참고 |
 | 챕터 경계가 이상함 | `build/chapters.proposed.json` 수정 → `preprocess.sh chapters --confirm`, 또는 course.yaml `chapters:` 에 수동 지정 (최우선) |
 | 챕터 제목(→ 파일명·H1)이 문서를 대표하지 못함 | 마크가 합쳐진 챕터의 제목은 원래 마크 중 가장 긴 것(오프닝·인트로·마무리 같은 일반 제목 제외)이다. 경계는 그대로 두고 제목만 바꾸려면 course.yaml `chapters:` 를 **t_start 없이** `[{title: "…"}, {title: ~}]` 로 적는다(확정된 챕터 순서대로, `~` 는 자동 제목). 제안 파일을 고쳐 `--confirm` 한 제목은 chapters 단계가 다시 돌면(`--force`·전사 변경) 되돌아가지만 course.yaml 은 매번 다시 적용된다. 적용: `preprocess.sh --stage chapters` → `--stage split` → `--stage manifest`(manifest `title`·`doc_slug` 갱신) → `/lecture2md:merge chN`. 챕터 개수가 바뀌면 chapters 단계가 목록을 보여 주고 멈춘다 |
-| talk 문서가 `notes_ratio` 상한(0.75) 초과로 REVIEW | talk 는 화면 원문(코드 블록, 출처 프레임 OCR 과 겹치는 목록·표·인용 줄)을 빼고 잰다 — `l2m.py notes-ratio chN` 의 `screen_chars` 가 뺀 글자수다. 화면 원문 블록 뒤에 그 프레임의 `[//]: # (src: frame v=1 t=…)` 가 없으면 빠지지 않는다. 그래도 넘으면 REVIEW 는 보고 대상일 뿐이다 — 화면 정보·근거를 깎아 맞추지 않는다 |
+| talk 문서가 `notes_ratio` 상한(2.0) 초과로 REVIEW | talk 는 화면 원문(코드 블록, 출처 프레임 OCR 과 겹치는 목록·표·인용 줄)을 빼고 잰다 — `l2m.py notes-ratio chN` 의 `screen_chars` 가 뺀 글자수다. 화면 원문 블록 뒤에 그 프레임의 `[//]: # (src: frame v=1 t=…)` 가 없으면 빠지지 않는다. 그래도 넘으면 REVIEW 는 보고 대상일 뿐이다 — 화면 정보·근거를 깎아 맞추지 않는다. 상한이 0.75 로 찍히면 course.yaml 에 `verify.notes_ratio: [0.4, 0.75]` 가 직접 적혀 있는 것이다 — 그 줄을 지워야 talk 기본값 0.4~2.0 이 적용된다 |
 | 챕터가 잘게 쪼개져 문장 몇 줄짜리 문서가 나옴 | 콘텐츠 영상의 YouTube 챕터 마크는 30초~몇 분 단위다 — `chapter_min_sec` 을 올려 이웃에 흡수시킨다. 흡수된 경계는 manifest `chapter_marks` 로 남아 문서 안 H2 골격이 되므로 주제 구분을 잃지 않는다 |
 | 말하는 사람·b롤 프레임이 너무 많아 열람 비용이 큼 | 전처리가 상시 표시 텍스트(워터마크·UI)와 화면 자막을 걷어낸 뒤 화면 고유 텍스트가 없는 프레임을 `kind: footage` 로 내린다(실측: 152장 중 84장). make-notes 는 이 프레임을 열지 않는다. 라벨 적은 다이어그램까지 걸러지면 `capture.frame_triage: off` |
 | 완성 문서에 다이어그램이나 시연 화면(에이전트 진행·PASS·결과 앱)이 빠짐 | `/lecture2md:add-frames chN` 으로 재생성 없이 증분 삽입. verify 2단 `[시각자료]` 가 이미지 없는 시연 섹션과 후보 프레임 t 를 적어 둔다 |
