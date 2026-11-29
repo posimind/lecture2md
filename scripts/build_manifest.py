@@ -108,6 +108,9 @@ def build_one(course: dict, ch_meta: dict, video_id: str) -> dict:
 
     return {
         "schema": MANIFEST_SCHEMA,
+        # 챕터 제목 (chapters.json). doc_slug 가 있는 챕터는 문서 H1 이 이 값이다 —
+        # 파일명과 H1 이 같은 근거에서 나와야 둘이 어긋나지 않는다.
+        "title": ch_meta["title"],
         "video": {
             "index": 1,
             "id": video_id,

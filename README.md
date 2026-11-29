@@ -286,6 +286,7 @@ bash /path/to/lecture2md/scripts/run_batch.sh ch2 ch7        # [--yes: 프롬프
 |---|---|---|
 | 원본불변 | sources/ 해시가 스냅샷과 동일 | FAIL |
 | 분할무결성 | prev/next/index 링크, 깨진 상대 링크, 대상 문서의 헤더 자동 앵커에 없는 `#앵커` 링크, 챕터당 1파일(과분할), index 가 필요한데 없음 | FAIL |
+| 제목 | 마크가 합쳐진 챕터(manifest `doc_slug`)의 파일명·H1 이 챕터 제목(manifest `title`)과 다름 | REVIEW |
 | 분할무결성(고지) | index.md 의 재배포 금지 고지 / index 를 만들지 않는 강좌면 각 문서 머리말의 고지·원본 영상 링크, 남아 있는 index.md | REVIEW |
 | 앵커형식 | 섹션 헤더 아래 ▶ 링크(·`[//]: # (v= t=)`) 문법, 영상 ID ↔ course.yaml videos, 시간 단조성, ▶ 링크 ID·t 일치 | FAIL/REVIEW |
 | provenance | 통합 블록의 출처 숨김 주석(`[//]: # (src: …)`, 이전 형식 `<!-- src: -->` 도 읽음), ingested 반영 여부 | REVIEW |
@@ -315,6 +316,7 @@ bash /path/to/lecture2md/scripts/run_batch.sh ch2 ch7        # [--yes: 프롬프
 | 본편이 끝난 뒤 원본 영상이 길게 붙어 있음 | `transcript.ignore_ranges: [[시작초, 끝초]]` — 전사 줄·챕터·커버리지 버킷에서 모두 빠진다. 그 구간만인 챕터는 `chapters` 단계가 버린다 |
 | yt-dlp 다운로드 실패 | fetch 가 원인(연령 제한/멤버십/비공개/지역)을 구분 보고 — `--cookies-from-browser` 인증 안내 참고 |
 | 챕터 경계가 이상함 | `build/chapters.proposed.json` 수정 → `preprocess.sh chapters --confirm`, 또는 course.yaml `chapters:` 에 수동 지정 (최우선) |
+| 챕터 제목(→ 파일명·H1)이 문서를 대표하지 못함 | 마크가 합쳐진 챕터의 제목은 원래 마크 중 가장 긴 것(오프닝·인트로·마무리 같은 일반 제목 제외)이다. 경계는 그대로 두고 제목만 바꾸려면 course.yaml `chapters:` 를 **t_start 없이** `[{title: "…"}, {title: ~}]` 로 적는다(확정된 챕터 순서대로, `~` 는 자동 제목). 제안 파일을 고쳐 `--confirm` 한 제목은 chapters 단계가 다시 돌면(`--force`·전사 변경) 되돌아가지만 course.yaml 은 매번 다시 적용된다. 적용: `preprocess.sh --stage chapters` → `--stage split` → `--stage manifest`(manifest `title`·`doc_slug` 갱신) → `/lecture2md:merge chN`. 챕터 개수가 바뀌면 chapters 단계가 목록을 보여 주고 멈춘다 |
 | 챕터가 잘게 쪼개져 문장 몇 줄짜리 문서가 나옴 | 콘텐츠 영상의 YouTube 챕터 마크는 30초~몇 분 단위다 — `chapter_min_sec` 을 올려 이웃에 흡수시킨다. 흡수된 경계는 manifest `chapter_marks` 로 남아 문서 안 H2 골격이 되므로 주제 구분을 잃지 않는다 |
 | 말하는 사람·b롤 프레임이 너무 많아 열람 비용이 큼 | 전처리가 상시 표시 텍스트(워터마크·UI)와 화면 자막을 걷어낸 뒤 화면 고유 텍스트가 없는 프레임을 `kind: footage` 로 내린다(실측: 152장 중 84장). make-notes 는 이 프레임을 열지 않는다. 라벨 적은 다이어그램까지 걸러지면 `capture.frame_triage: off` |
 | 완성 문서에 다이어그램이나 시연 화면(에이전트 진행·PASS·결과 앱)이 빠짐 | `/lecture2md:add-frames chN` 으로 재생성 없이 증분 삽입. verify 2단 `[시각자료]` 가 이미지 없는 시연 섹션과 후보 프레임 t 를 적어 둔다 |

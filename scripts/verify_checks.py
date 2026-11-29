@@ -56,6 +56,7 @@ from l2m import (  # noqa: E402
     resolve_materials,
     section_mark,
     sha256_file,
+    slugify,
     src_notes,
     syntax_errors,
     transcript_metrics,
@@ -215,6 +216,37 @@ def check_split(rep: Report, course: dict, ch: str, files: list[Path], manifest:
         if i > 0 and files[i - 1].name not in linked:
             rep.review("분할무결성", f"{f.name}: prev 링크가 {files[i - 1].name} 를 가리키지 않음")
     check_fragments(rep, files, index)
+
+
+def check_doc_title(rep: Report, course: dict, ch: str, files: list[Path], manifest: dict):
+    """마크가 합쳐진 챕터(manifest doc_slug)는 파일명과 H1 이 같은 챕터 제목에서 나온다.
+
+    둘은 서로 다른 단계가 만든다 — 파일명은 merge 가 doc_slug 로, H1 은 make-notes 가.
+    챕터 제목을 다시 정했는데(course.yaml chapters: 제목 고정·--confirm) 한쪽만 따라가면
+    목차의 링크 이름과 문서 제목이 어긋난다.
+    """
+    slug = manifest.get("doc_slug")
+    # split: section 은 파일마다 섹션 슬러그라 doc_slug 를 쓰지 않는다 (merge 규칙 7)
+    if not slug or not files or course["output"].get("split", "chapter") != "chapter":
+        return
+    first = files[0]
+    try:
+        want = course["output"]["filename"].format(ch=ch, nn="01", slug=slug)
+    except (KeyError, IndexError, ValueError):
+        want = None
+    if want and first.name != want:
+        rep.review("제목", f"{first.name}: 파일명이 챕터 제목 슬러그(manifest doc_slug)와 다름 "
+                         f"— 기대 {want} (챕터를 다시 확정했으면 merge 를 다시 실행)")
+    lines = first.read_text(encoding="utf-8").splitlines()
+    mask = fence_mask(lines)
+    h1 = next((h[1].strip() for i, ln in enumerate(lines)
+               if not mask[i] and (h := atx_heading(ln)) and h[0] == 1), None)
+    title = manifest.get("title") or slug
+    if h1 is None:
+        rep.review("제목", f"{first.name}: H1 없음 — 챕터 제목 '{title}'")
+    elif slugify(h1) != slug:
+        rep.review("제목", f"{first.name}: H1 '{h1}' 이 챕터 제목 '{title}' 과 다름 "
+                         f"— 파일명(doc_slug)과 어긋남 (H1 은 manifest title 을 그대로 쓴다)")
 
 
 def check_fragments(rep: Report, files: list[Path], index: Path):
@@ -837,6 +869,7 @@ def main():
 
     check_sources(rep, course)
     check_split(rep, course, ch, files, manifest)
+    check_doc_title(rep, course, ch, files, manifest)
     header_ts = check_anchors(rep, course, ch, files, manifest) or []
     check_provenance(rep, course, ch, files)
     check_transcript(rep, course, ch, manifest)

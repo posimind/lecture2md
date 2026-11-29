@@ -254,6 +254,7 @@ def load_course(ws: Path) -> dict:
 
     data.setdefault("models", {})
     data.setdefault("chapters", "auto")
+    chapter_settings(data["chapters"])   # 형식 검증 (해석은 chapters.py)
     # 이보다 짧은 챕터는 이웃에 흡수한다 (0 = 끔). YouTube 챕터 마크는 30초~몇 분
     # 단위라 그대로 두면 문장 몇 줄짜리 문서가 생긴다 — 강의 챕터(수십 분)와
     # 콘텐츠 영상의 챕터 마크는 같은 단위가 아니다. 흡수된 마크는 사라지지 않고
@@ -1006,6 +1007,49 @@ def drop_ignored(entries: list[tuple[int, str]], ranges: list) -> list[tuple[int
 # marks 로 남겨 문서 안의 H2 골격으로 쓴다.
 
 
+def chapter_settings(chapters) -> tuple[list[dict] | None, list[str | None] | None]:
+    """course.yaml `chapters:` → (수동 경계, 제목 고정).
+
+    auto (기본)              → (None, None)
+    [{title, t_start}, …]    → 경계·제목 모두 수동 — 최우선 (자동 출처를 보지 않는다)
+    [{title}, …]  (t_start 없음) → 경계는 자동(YouTube 챕터·확정 제안·흡수 결과),
+                               제목만 확정된 챕터 순서대로 덮어쓴다. title 을 비우면(~)
+                               그 챕터는 자동 제목. chapters 단계가 다시 돌아도 유지된다.
+    """
+    if chapters is None or chapters == [] or (
+            isinstance(chapters, str) and chapters.strip().lower() == "auto"):
+        return None, None
+    form = ("chapters: auto, [{title, t_start}, …](수동 경계) 또는 "
+            "[{title}, …](경계는 자동, 제목만 고정) 이어야 합니다")
+    if not isinstance(chapters, list) or not all(isinstance(c, dict) for c in chapters):
+        raise CourseError(form)
+    has_t = [c.get("t_start") is not None for c in chapters]
+    if all(has_t):
+        bounds = []
+        for i, c in enumerate(chapters):
+            title = str(c.get("title") or "").strip()
+            if not title:
+                raise CourseError(f"chapters[{i}]: title 누락 — {form}")
+            try:
+                t = int(c["t_start"])
+            except (TypeError, ValueError):
+                raise CourseError(f"chapters[{i}].t_start: 정수(초)여야 합니다 (받은 값: {c['t_start']!r})")
+            bounds.append({"title": title, "t_start": t})
+        return bounds, None
+    if any(has_t):
+        raise CourseError("chapters: t_start 를 모든 항목에 주거나(수동 경계) 모두 빼야(제목만 "
+                          "고정) 합니다 — 섞으면 어느 쪽인지 정할 수 없습니다")
+    titles = []
+    for i, c in enumerate(chapters):
+        extra = sorted(set(c) - {"title", "t_start"})
+        if extra:
+            raise CourseError(f"chapters[{i}]: 제목만 고정하는 목록은 title 만 받습니다 "
+                              f"(받은 키: {extra}) — {form}")
+        t = c.get("title")
+        titles.append(str(t).strip() if t is not None and str(t).strip() else None)
+    return None, titles
+
+
 def chapter_marks(ch: dict) -> list[dict]:
     """챕터의 마크 목록 — 없으면 챕터 자신이 유일한 마크."""
     marks = ch.get("marks") or [{"title": ch["title"], "t": ch["t_start"]}]
@@ -1013,12 +1057,45 @@ def chapter_marks(ch: dict) -> list[dict]:
         [{"title": ch["title"], "t": ch["t_start"]}]
 
 
+# 문서 제목이 될 수 없는 마크 제목 — 영상의 어느 자리인지만 말하고 무엇을 다루는지는
+# 말하지 않는다. 번호·문장부호·공백·대소문자를 걷어낸 뒤 통째로 같을 때만 해당한다
+# ("인트로: 왜 X 인가" 는 내용이 있으므로 후보로 남는다).
+GENERIC_MARK_TITLES = frozenset({
+    "오프닝", "인트로", "도입", "시작", "들어가며", "들어가기", "인사", "소개",
+    "아웃트로", "마무리", "엔딩", "클로징", "맺음말", "맺음", "끝", "정리", "요약",
+    "opening", "intro", "introduction", "outro", "ending", "end", "closing",
+    "wrapup", "recap", "summary",
+})
+
+
+def is_generic_title(title: str) -> bool:
+    t = unicodedata.normalize("NFC", str(title)).lower()
+    t = re.sub(r"^\s*(?:\d+(?::\d+)*[.):]?|part\s*\d+|#\d+)\s*", "", t)  # "1.", "0:00", "Part 1"
+    return re.sub(r"[\W_]+", "", t) in GENERIC_MARK_TITLES
+
+
+def pick_chapter_title(pieces: list[dict]) -> str:
+    """흡수로 합쳐진 챕터의 제목 — 원래 조각 하나하나의 길이로 고른다.
+
+    pieces = [{title, span}] (병합 전 조각, 시간순). 일반 제목(GENERIC_MARK_TITLES)을
+    뺀 조각 중 가장 긴 것, 다 빠지면 전체 중 가장 긴 것. 길이가 같으면 앞 조각.
+    누적 길이로 비교하면 흡수를 거듭한 첫 조각이 늘 이겨서 첫 마크("오프닝")가
+    12분짜리 문서의 제목이 된다(실측 사고).
+    """
+    pool = [p for p in pieces if not is_generic_title(p["title"])] or pieces
+    return max(pool, key=lambda p: p["span"])["title"]
+
+
 def merge_short_chapters(chapters: list[dict], min_sec: int) -> list[dict]:
-    """min_sec 미만 챕터를 이웃(앞 우선)에 흡수한다. 제목은 더 긴 쪽을 남긴다."""
-    out = [dict(c, marks=chapter_marks(c)) for c in chapters]
-    if min_sec <= 0:
-        return out
-    while len(out) > 1:
+    """min_sec 미만 챕터를 이웃(앞 우선)에 흡수한다.
+
+    합쳐진 챕터의 제목은 pick_chapter_title — 흡수에 참여한 원래 조각 중 가장 긴
+    것의 제목(일반 제목 제외). 흡수되지 않은 챕터는 제목을 그대로 둔다.
+    """
+    out = [dict(c, marks=chapter_marks(c),
+                _pieces=[{"title": c["title"], "span": c["t_end"] - c["t_start"]}])
+           for c in chapters]
+    while min_sec > 0 and len(out) > 1:
         short = next((i for i, c in enumerate(out)
                       if c["t_end"] - c["t_start"] < min_sec), None)
         if short is None:
@@ -1026,14 +1103,17 @@ def merge_short_chapters(chapters: list[dict], min_sec: int) -> list[dict]:
         j = short - 1 if short > 0 else short + 1
         lo, hi = min(short, j), max(short, j)
         a, b = out[lo], out[hi]
-        keep = max((a, b), key=lambda x: x["t_end"] - x["t_start"])
+        pieces = a["_pieces"] + b["_pieces"]
         out[lo] = {
-            "title": keep["title"],
+            "title": pick_chapter_title(pieces),
             "t_start": a["t_start"],
             "t_end": b["t_end"],
             "marks": sorted(a["marks"] + b["marks"], key=lambda m: m["t"]),
+            "_pieces": pieces,
         }
         del out[hi]
+    for c in out:
+        del c["_pieces"]
     return out
 
 

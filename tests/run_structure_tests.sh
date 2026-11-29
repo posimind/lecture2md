@@ -1474,6 +1474,154 @@ y.write_text(y.read_text().replace("split: section", "split: section\n  index: m
 EOF
 expect 1 "output.index 잘못된 값 → validate 실패" uv run --quiet "$L2M" -C "$WS" validate
 
+echo "[40] 흡수된 챕터 제목 — 원래 마크 길이로 고르고 일반 제목 제외, course.yaml 로 제목만 고정"
+# 실측(mattpocock-skills, 22분 영상): YouTube 챕터 13개를 chapter_min_sec 300 으로 흡수하자
+# 쌍별 병합이 누적 조각 길이로 제목을 골라 0~755초 문서(마크 7개)의 제목·파일명·H1 이
+# 첫 마크 "오프닝" 이 될 뻔했다. 제안 파일을 고쳐 --confirm 한 우회는 chapters 단계가
+# 다시 돌면 되돌아갔다.
+fresh chtitle
+python3 - "$WS" <<'EOF'
+import sys, json, pathlib
+ws = pathlib.Path(sys.argv[1])
+(ws / "course.yaml").write_text("""schema_version: 1
+title: "Fixture 해설 영상"
+language: ko
+videos:
+  - url: "https://youtu.be/FIXTURE0001"
+content_type: talk
+chapter_min_sec: 300
+materials: []
+""", encoding="utf-8")
+media = ws / "build" / "media"; media.mkdir(parents=True, exist_ok=True)
+marks = [(0, "오프닝"), (60, "맷 포칵은 누구인가"), (110, "그래서 맷 스킬이 뭔데?"),
+         (207, "gstack, pstack, 그리고 맷"), (285, "특징 1: 일 시작 전에 질문 폭격"),
+         (486, "특징 2: 우리끼리 쓰는 단어장"), (562, "특징 3: 기억은 이슈 트래커에"),
+         (755, "실전: 투두앱에 반복 할 일 붙이기"), (1075, "원리가 좋은 스킬 하나 더"),
+         (1126, "정직하게 덧붙일 점"), (1180, "그래서, 두 스킬 중 누가 유리할까"),
+         (1230, "하네스의 원리: 기억은 바깥에 둔다"), (1304, "정리")]
+(media / "info.json").write_text(json.dumps({"duration": 1351, "chapters": [
+    {"title": t, "start_time": s} for s, t in marks]}, ensure_ascii=False))
+(media / "transcript.txt").write_text(
+    "".join(f"[{t}] 구간 {t}초의 해설 문장입니다.\n" for t in range(0, 1351, 15)), encoding="utf-8")
+EOF
+expect 0 "chapters 확정 (YouTube 챕터 13개 → 흡수)" uv run --quiet "$ROOT/scripts/chapters.py" --workspace "$WS"
+TOTAL=$((TOTAL + 1))
+if python3 - "$WS" <<'EOF'
+import sys, json, pathlib
+ch = json.loads((pathlib.Path(sys.argv[1]) / "build" / "chapters.json").read_text())["chapters"]
+got = [(c["t_start"], c["t_end"], c["title"], len(c["marks"])) for c in ch]
+# ch1 은 0~755초 마크 7개 — 가장 긴 원래 마크(285~486초, 201초)의 제목. "오프닝" 이 아니다.
+sys.exit(0 if got == [(0, 755, "특징 1: 일 시작 전에 질문 폭격", 7),
+                      (755, 1351, "실전: 투두앱에 반복 할 일 붙이기", 6)] else 1)
+EOF
+then
+  printf '  \033[1;32m✓\033[0m 흡수된 챕터 제목 = 가장 긴 원래 마크 (누적 조각의 첫 마크 "오프닝" 아님)\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 흡수된 챕터 제목 불일치\n'; cat "$WS/build/chapters.json"
+fi
+TOTAL=$((TOTAL + 1))
+if python3 - "$ROOT" <<'EOF'
+import sys
+sys.path.insert(0, f"{sys.argv[1]}/scripts/lib")
+from l2m import is_generic_title, merge_short_chapters
+generic = ["오프닝", "Intro", "1. 인트로", "0:00 Opening", "Outro 🎬", "마무리!", "엔딩", "Part 2 - Wrap-up"]
+content = ["인트로: 왜 하네스인가", "특징 1: 일 시작 전에 질문 폭격", "정리하는 습관", "Introduction to RAG"]
+def chs(*spec):
+    out, t = [], 0
+    for title, span in spec:
+        out.append({"title": title, "t_start": t, "t_end": t + span}); t += span
+    return out
+# 가장 긴 조각이 일반 제목이면 건너뛴다 / 모두 일반 제목이면 그중 가장 긴 것 / 동률이면 앞 조각
+a = merge_short_chapters(chs(("오프닝", 250), ("요점", 40), ("Outro", 30)), 400)
+b = merge_short_chapters(chs(("Intro", 120), ("Outro", 90)), 400)
+c = merge_short_chapters(chs(("앞", 100), ("뒤", 100)), 400)
+# 흡수되지 않은 챕터는 일반 제목이라도 그대로 (사용자가 나눈 경계)
+d = merge_short_chapters(chs(("Intro", 600), ("본론", 900)), 300)
+ok = (all(is_generic_title(x) for x in generic) and not any(is_generic_title(x) for x in content)
+      and [x["title"] for x in a] == ["요점"] and [x["title"] for x in b] == ["Intro"]
+      and [x["title"] for x in c] == ["앞"] and [x["title"] for x in d] == ["Intro", "본론"]
+      and all("_pieces" not in x for x in a + b + c + d))
+sys.exit(0 if ok else 1)
+EOF
+then
+  printf '  \033[1;32m✓\033[0m 일반 제목(오프닝·Intro·Outro…) 제외, 전부 일반이면 가장 긴 것, 동률은 앞, 미흡수 챕터 불변\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 제목 선택 규칙 불일치\n'
+fi
+
+# 영구 고정: chapters: 에 t_start 없이 title 만 — 경계·마크는 자동 그대로, 제목만 덮어쓴다
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "course.yaml"
+p.write_text(p.read_text() + """chapters:
+  - title: "Matt Pocock 스킬의 정체와 세 가지 특징"
+  - title: ~
+""")
+EOF
+expect 0 "제목만 고정한 chapters: 는 validate 통과" uv run --quiet "$L2M" -C "$WS" validate
+expect 0 "chapters 재실행 (제목 고정 적용)"         uv run --quiet "$ROOT/scripts/chapters.py" --workspace "$WS"
+uv run --quiet "$ROOT/scripts/split_transcript.py" --workspace "$WS" >/dev/null
+for c in ch1 ch2; do mkdir -p "$WS/build/$c"; echo '[]' > "$WS/build/$c/frames.json"; done
+expect 0 "manifest 재생성"                          uv run --quiet "$ROOT/scripts/build_manifest.py" --workspace "$WS"
+TOTAL=$((TOTAL + 1))
+if python3 - "$WS" <<'EOF'
+import sys, json, pathlib
+b = pathlib.Path(sys.argv[1]) / "build"
+data = json.loads((b / "chapters.json").read_text())
+ch = data["chapters"]
+m1 = json.loads((b / "ch1" / "manifest.json").read_text())
+m2 = json.loads((b / "ch2" / "manifest.json").read_text())
+sys.exit(0 if data["source"] == "youtube+titles"
+         and [(c["t_start"], c["t_end"], c["title"], len(c["marks"])) for c in ch] == [
+             (0, 755, "Matt Pocock 스킬의 정체와 세 가지 특징", 7),
+             (755, 1351, "실전: 투두앱에 반복 할 일 붙이기", 6)]
+         and m1["title"] == "Matt Pocock 스킬의 정체와 세 가지 특징"
+         and m1["doc_slug"] == "matt-pocock-스킬의-정체와-세-가지-특징"
+         and m2["doc_slug"] == "실전-투두앱에-반복-할-일-붙이기" else 1)
+EOF
+then
+  printf '  \033[1;32m✓\033[0m 제목 고정: 경계·마크 유지, ~ 는 자동 제목, manifest title·doc_slug 가 따라감\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 제목 고정 결과 불일치\n'; cat "$WS/build/chapters.json"
+fi
+
+# 파일명·H1 이 챕터 제목과 어긋나면 verify `제목` REVIEW
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+ws = pathlib.Path(sys.argv[1]); docs = ws / "docs"; docs.mkdir(exist_ok=True)
+body = ("> 원본 영상: <https://youtu.be/FIXTURE0001>. 본 문서는 개인 학습용 내부 보관 자료입니다. "
+        "재배포를 금지합니다.\n\n## 1.1 오프닝\n[▶ 0:00:00](https://youtu.be/FIXTURE0001?t=0)\n\n본문입니다.\n")
+(docs / "ch1-01-matt-pocock-스킬의-정체와-세-가지-특징.md").write_text(
+    "# Matt Pocock 스킬의 정체와 세 가지 특징\n\n" + body, encoding="utf-8")
+(docs / "ch2-01-오프닝.md").write_text("# 오프닝\n\n" + body.replace("1.1 오프닝", "2.1 실전")
+    .replace("t=0)", "t=755)").replace("0:00:00", "0:12:35"), encoding="utf-8")
+EOF
+TOTAL=$((TOTAL + 1))
+set +e; uv run --quiet "$VERIFY" ch1 --workspace "$WS" > "$TMP/chtitle-ch1.out" 2>&1
+uv run --quiet "$VERIFY" ch2 --workspace "$WS" > "$TMP/chtitle-ch2.out" 2>&1; set -e
+if ! grep -q "제목" "$TMP/chtitle-ch1.out" \
+   && grep -q "REVIEW.*제목: ch2-01-오프닝.md: 파일명" "$TMP/chtitle-ch2.out" \
+   && grep -q "REVIEW.*제목: ch2-01-오프닝.md: H1 '오프닝'" "$TMP/chtitle-ch2.out"; then
+  printf '  \033[1;32m✓\033[0m verify 제목: 일치하면 조용, 파일명·H1 이 챕터 제목과 다르면 REVIEW\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m verify 제목 검사 불일치\n'; grep -h "제목" "$TMP"/chtitle-ch*.out
+fi
+
+# 경계가 바뀌어 개수가 안 맞으면 엉뚱한 챕터에 제목을 붙이지 않고 멈춘다
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "course.yaml"
+p.write_text(p.read_text().replace("chapter_min_sec: 300", "chapter_min_sec: 2000"))
+EOF
+expect 1 "제목 고정 개수 ≠ 챕터 개수 → chapters 실패" uv run --quiet "$ROOT/scripts/chapters.py" --workspace "$WS"
+python3 - "$WS" <<'EOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]) / "course.yaml"
+p.write_text(p.read_text().replace("chapter_min_sec: 2000", "chapter_min_sec: 300")
+             .replace("  - title: ~\n", "  - title: ~\n    t_start: 755\n"))
+EOF
+expect 1 "t_start 가 일부만 있는 chapters: → validate 실패" uv run --quiet "$L2M" -C "$WS" validate
+
 echo
 echo "결과: $PASS/$TOTAL 통과"
 [[ "$PASS" == "$TOTAL" ]] || exit 1

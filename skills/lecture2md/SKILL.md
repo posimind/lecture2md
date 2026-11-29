@@ -29,6 +29,7 @@ description: >-
 
 | 키 | 의미 |
 |---|---|
+| `title` | 챕터 제목 (chapters.json) — `doc_slug` 가 있는 챕터는 문서 H1 이 이 값 그대로 |
 | `video` | `{index, id, t_start, t_end}` — 챕터의 영상 구간(절대 초) |
 | `transcript` | `{path, ts_unit: "sec", source: captions\|whisper-turbo}` |
 | `chapter_marks[]` | `{title, t}` — 이 챕터에 흡수된 원래 챕터 경계 (`chapter_min_sec`). 문서 안 H2 골격의 1순위 근거 |
@@ -192,6 +193,10 @@ docs/ 는 HTML 을 끈 뷰어(markdown-it `html: False` 등)에서도 읽힌다.
   콘텐츠 영상의 YouTube 챕터 마크는 30초~몇 분이라 그대로 쪼개면 문장 몇 줄짜리
   문서가 생긴다. `chapter_min_sec` 미만 챕터는 전처리가 이웃에 흡수하고, 흡수된
   경계는 manifest `chapter_marks` 로 남아 문서 안 H2 골격이 된다.
+- **합쳐진 챕터의 제목** = 원래 마크 중 가장 긴 것의 제목(오프닝·인트로·마무리 같은
+  일반 제목 제외, 영상 전체가 한 챕터면 영상 제목). 파일명(`doc_slug`)과 H1 이 모두
+  이 제목(manifest `title`)에서 나온다. 문서 전체를 대표하지 못하면 사용자가
+  course.yaml `chapters: [{title: …}, …]`(t_start 없이)로 제목만 고정한다.
 - 파일을 나누는 유일한 기준은 **크기**다: `output.max_chars_per_file`
   (기본 60,000자)을 넘을 때만 가장 가까운 H2 경계에서 추가 분할한다.
 - `split: section` 은 사용자가 명시적으로 요구할 때만 쓴다.
