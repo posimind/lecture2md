@@ -410,11 +410,14 @@ def check_volume(rep: Report, course: dict, ch: str, manifest: dict, header_ts: 
     lo, hi = course["verify"]["notes_ratio"]
     bucket_min = course["verify"]["coverage_bucket_min"]
 
-    nr = notes_ratio(course, ch)   # 마크업(앵커·링크·출처 주석·이미지 줄) 제외 본문 기준
+    # 마크업(앵커·링크·출처 주석·이미지 줄) 제외 본문 기준. talk 는 화면 원문도 뺀다
+    # (코드 펜스 + 출처 프레임 OCR 과 겹치는 목록·표·인용 줄 — l2m.screen_verbatim_lines).
+    nr = notes_ratio(course, ch)
     if nr is not None:
         ratio = nr["ratio"]
+        screen = f"·화면 원문 {nr['screen_chars']}자" if nr.get("screen_chars") else ""
         rep.info("분량", f"notes_ratio = {ratio:.2f} (기준 {lo}~{hi}, 본문 기준 — "
-                         f"마크업 {nr['markup_chars']}자 제외)")
+                         f"마크업 {nr['markup_chars']}자{screen} 제외)")
         if ratio < lo:
             rep.review("분량", f"notes_ratio {ratio:.2f} < {lo} — 요약으로 퇴화 의심")
         elif ratio > hi:
