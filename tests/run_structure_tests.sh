@@ -1622,6 +1622,112 @@ p.write_text(p.read_text().replace("chapter_min_sec: 2000", "chapter_min_sec: 30
 EOF
 expect 1 "t_start 가 일부만 있는 chapters: → validate 실패" uv run --quiet "$L2M" -C "$WS" validate
 
+echo "[41] talk notes_ratio 는 화면 원문을 세지 않는다 (출처 프레임 OCR 과 대조)"
+# 실측(mattpocock-skills): GitHub SKILL.md 영문 인용·라벨 표·터미널 화면이 노트에 그대로
+# 실려 talk 상한 0.75 를 구조적으로 넘었다(2.12·2.71). 전사에서 오지 않은 글자다. 단,
+# 블록 종류만으로 빼면 LLM 이 정리한 표·🎙 해석까지 빠져 분량 팽창을 숨긴다 — 출처가
+# 가리키는 프레임 OCR 과 줄 단위로 겹치는 것만 뺀다.
+fresh screenratio
+python3 - "$WS" <<'EOF'
+import sys, json, pathlib
+ws = pathlib.Path(sys.argv[1]); ch = ws / "build" / "ch1"
+(ws / "course.yaml").write_text("""schema_version: 1
+title: "Fixture 해설 영상"
+language: ko
+videos:
+  - url: "https://youtu.be/FIXTURE0001"
+content_type: talk
+materials: []
+""", encoding="utf-8")
+(ch / "frames_ocr").mkdir(parents=True, exist_ok=True)
+quotes = ["Break the work into tracer bullet tickets.",
+          "Each slice cuts a narrow but complete path through every layer.",
+          "A completed slice is demoable or verifiable on its own.",
+          "Each slice is sized to fit in a single fresh context window."]
+(ch / "frames_ocr" / "0001.txt").write_text(
+    "SOURCE GITHUB.COM/MATTPOCOCK/SKILLS\n3. Draft vertical slices\n" + "\n".join(quotes) + "\n",
+    encoding="utf-8")
+(ch / "frames_ocr" / "0002.txt").write_text("완전히 다른 화면\n", encoding="utf-8")
+(ch / "manifest.json").write_text(json.dumps({"frames": [
+    {"file": "frames/0001.jpg", "t": 851, "kind": "unknown", "ocr": "frames_ocr/0001.txt"},
+    {"file": "frames/0002.jpg", "t": 900, "kind": "unknown", "ocr": "frames_ocr/0002.txt"}]}))
+say = "화자는 티켓을 층별이 아니라 기능 단위로 자르라고 설명합니다. "
+(ch / "transcript.txt").write_text(
+    "".join(f"[{800 + i}] {say}\n" for i in range(30)), encoding="utf-8")
+verbatim = "\n".join(f'- "{q}"' for q in quotes)
+notes = f"""# 실전
+
+## 2.1 티켓 나누기
+[▶ 0:13:20](https://youtu.be/FIXTURE0001?t=800)
+
+{say * 8}
+
+{verbatim}
+
+[//]: # (src: frame v=1 t=851)
+
+| 단계 | 화자의 비유 |
+|---|---|
+| Draft vertical slices | 케이크를 층별이 아니라 한 조각 안에 모든 층이 들어가게 자른다는 비유입니다 |
+
+[//]: # (src: frame v=1 t=851)
+
+> 🎙 화자 해석: 이번 시연에서 1번 티켓만 끝나도 매일 반복되는 할 일을 바로 써 볼 수 있다고 말합니다.
+
+[//]: # (src: frame v=1 t=851)
+
+```text
+> /to-tickets
+● Write(.scratch/recurring-todos/tickets.md)
+  └ Wrote 40 lines to .scratch/recurring-todos/tickets.md
+```
+
+{verbatim}
+
+[//]: # (src: frame v=1 t=900)
+"""
+(ch / "notes.md").write_text(notes, encoding="utf-8")
+EOF
+TOTAL=$((TOTAL + 1))
+if python3 - "$ROOT" "$WS" <<'EOF'
+import sys, json, subprocess, pathlib
+root, ws = sys.argv[1], pathlib.Path(sys.argv[2])
+sys.path.insert(0, f"{root}/scripts/lib")
+from l2m import screen_verbatim_lines, frame_ocr_lookup
+ch = ws / "build" / "ch1"
+lines = (ch / "notes.md").read_text().split("\n")
+frames = json.loads((ch / "manifest.json").read_text())["frames"]
+drop = screen_verbatim_lines(lines, frame_ocr_lookup(ch, frames))
+dropped = [lines[k] for k in sorted(drop)]
+quotes_first = [l for l in lines[:20] if l.startswith('- "')]
+fence = [l for l in lines if l.startswith(("```", "> /to-", "● Write", "  └"))]
+# 뺀 것: 출처 프레임 OCR 과 겹치는 원문 인용 4줄 + 코드 블록 전체
+# 남긴 것: 같은 프레임 출처지만 화자 비유를 정리한 표·🎙 해석, 다른 프레임(OCR 불일치)을 가리킨 인용
+ok = (dropped == quotes_first + fence
+      and not any("🎙" in l or "케이크" in l or "단계 |" in l for l in dropped))
+def ratio(ct):
+    y = ws / "course.yaml"
+    y.write_text(y.read_text().replace("content_type: talk", f"content_type: {ct}")
+                 .replace("content_type: mixed", f"content_type: {ct}"))
+    out = subprocess.run(["uv", "run", "--quiet", f"{root}/scripts/lib/l2m.py", "-C", str(ws),
+                          "notes-ratio", "ch1"], capture_output=True, text=True).stdout
+    return json.loads(out)
+talk, lect = ratio("talk"), ratio("mixed")
+ratio("talk")
+want = len("\n".join(dropped)) + 1
+ok = ok and talk["screen_chars"] > 0 and abs(talk["screen_chars"] - want) <= len(dropped) \
+    and talk["prose_chars"] + talk["screen_chars"] == lect["prose_chars"] \
+    and lect["screen_chars"] == 0 and talk["verdict"] == "ok" and lect["ratio"] > 0.75
+if not ok:
+    print(dropped, talk, lect, file=sys.stderr)
+sys.exit(0 if ok else 1)
+EOF
+then
+  printf '  \033[1;32m✓\033[0m talk: OCR 과 겹치는 원문 인용·코드 블록만 제외, 정리 표·🎙·출처 불일치 인용은 센다 / 강의 측정은 불변\n'; PASS=$((PASS + 1))
+else
+  printf '  \033[1;31m✗\033[0m 화면 원문 제외 판정 불일치\n'
+fi
+
 echo
 echo "결과: $PASS/$TOTAL 통과"
 [[ "$PASS" == "$TOTAL" ]] || exit 1

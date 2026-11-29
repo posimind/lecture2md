@@ -1143,6 +1143,120 @@ def notes_prose(text: str) -> str:
     return text
 
 
+# talk 의 화면 원문 — 전사에서 오지 않은 글자는 "전사 대비 분량" 에 넣지 않는다.
+#
+# 부속 자료 없는 콘텐츠 영상은 화면이 곧 자료다. 화면 정보는 깎지 않는 것이 규칙이라
+# SKILL.md 영문 인용·라벨 표·폴더 목록·터미널 화면이 그대로 노트에 실리고, 그만큼
+# 상한(0.75)을 구조적으로 넘는다(실측 mattpocock-skills 2.12·2.71). 무엇이 화면 원문인지는
+# 블록 종류만으로 정할 수 없다 — `[//]: # (src: frame …)` 는 원문 인용 뒤에도, 음성과
+# 화면을 LLM 이 정리한 핵심 사실 표(talk.md) 뒤에도, 🎙 화자 해석 뒤에도 붙는다. 그래서
+# 출처가 가리키는 프레임의 OCR 과 줄 단위로 대조한다: 원문 인용 줄은 OCR 단어와
+# 0.91~1.00 겹치고, 정리 표 행은 0.55~0.72, 🎙 블록은 0.17~0.30 이었다(실측 3개 문서).
+# 강의(code/theory/mixed)의 범위 0.5~0.7 은 노트북 코드를 센 채로 실측해 정한 값이라
+# 측정을 바꾸지 않는다 — 코드 블록만 빼도 강의 노트 대부분이 하한 밑으로 내려간다.
+
+SCREEN_MATCH_MIN = 0.8       # 줄의 단어(글자 수 가중) 중 프레임 OCR 에 있는 비율
+SCREEN_FRAME_TOL_SEC = 2     # 출처 t 와 manifest 프레임 t 의 허용 오차
+_SRC_FRAME_RE = re.compile(r"src:\s*frame\s+v=\d+\s+t=(\d+)")
+_FENCE_OPEN_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s")
+_WORD_RE = re.compile(r"[^\W_]+")
+
+
+def _words(text: str) -> list[str]:
+    return _WORD_RE.findall(unicodedata.normalize("NFC", text).lower())
+
+
+def _is_note_line(line: str) -> bool:
+    s = line.lstrip()
+    return s.startswith("[//]: #") or s.startswith("<!--")
+
+
+def _md_blocks(lines: list[str]) -> list[tuple[str, list[int]]]:
+    """빈 줄로 나뉜 블록 [(종류, 줄 번호)]. 종류: fence·note·list·table·quote·text."""
+    blocks, i, n = [], 0, len(lines)
+    while i < n:
+        m = _FENCE_OPEN_RE.match(lines[i])
+        if m:
+            j = i + 1
+            while j < n and not lines[j].lstrip().startswith(m.group(1)):
+                j += 1
+            blocks.append(("fence", list(range(i, min(j, n - 1) + 1))))
+            i = j + 1
+            continue
+        if not lines[i].strip():
+            i += 1
+            continue
+        j = i
+        while j < n and lines[j].strip() and not _FENCE_OPEN_RE.match(lines[j]):
+            j += 1
+        body = [k for k in range(i, j) if not _is_note_line(lines[k])]
+        notes = [k for k in range(i, j) if _is_note_line(lines[k])]
+        if body:
+            first = lines[body[0]].lstrip()
+            kind = ("table" if first.startswith("|") else "quote" if first.startswith(">")
+                    else "list" if _LIST_ITEM_RE.match(lines[body[0]]) else "text")
+            blocks.append((kind, body))
+        if notes:   # 블록에 빈 줄 없이 붙은 출처 줄도 그 블록의 출처로 읽는다
+            blocks.append(("note", notes))
+        i = j
+    return blocks
+
+
+def screen_verbatim_lines(lines: list[str], ocr_words) -> set[int]:
+    """talk 노트에서 화면 원문인 줄 번호.
+
+    - 코드 펜스 전체 (talk 에는 노트북·샘플 코드가 없다 — 터미널·파일 화면의 전사)
+    - 목록·표·인용 블록의 줄 중, 블록 뒤 `[//]: # (src: frame v=N t=N)` 가 가리키는 프레임
+      OCR 단어와 SCREEN_MATCH_MIN 이상 겹치는 줄. 빈 줄로 나뉜 같은 종류 블록이 이어지면
+      (느슨한 목록) 마지막 블록 뒤의 출처를 함께 쓴다.
+    ocr_words(ts) → 그 프레임들의 OCR 단어 집합 (없으면 빈 집합 — 대조하지 않는다).
+    """
+    blocks = _md_blocks(lines)
+    out: set[int] = set()
+    i = 0
+    while i < len(blocks):
+        kind, idx = blocks[i]
+        if kind == "fence":
+            out.update(idx)
+        if kind not in ("list", "table", "quote"):
+            i += 1
+            continue
+        group = list(idx)
+        j = i + 1
+        while j < len(blocks) and blocks[j][0] == kind:
+            group += blocks[j][1]
+            j += 1
+        ts = []
+        while j < len(blocks) and blocks[j][0] == "note":
+            ts += [int(t) for k in blocks[j][1] for t in _SRC_FRAME_RE.findall(lines[k])]
+            j += 1
+        vocab = ocr_words(ts) if ts else set()
+        if vocab:
+            for k in group:
+                words = _words(notes_prose(lines[k]))
+                total = sum(len(w) for w in words)
+                if total and sum(len(w) for w in words if w in vocab) / total >= SCREEN_MATCH_MIN:
+                    out.add(k)
+        i = j
+    return out
+
+
+def frame_ocr_lookup(build_ch: Path, frames: list[dict]):
+    """출처 t 목록 → manifest 프레임 OCR 단어 집합 (가장 가까운 프레임, ±허용 오차)."""
+    cache: dict[int, set[str]] = {}
+
+    def words_at(t: int) -> set[str]:
+        if t not in cache:
+            near = min(frames, key=lambda f: abs(f["t"] - t), default=None)
+            p = build_ch / near["ocr"] if near and near.get("ocr") and \
+                abs(near["t"] - t) <= SCREEN_FRAME_TOL_SEC else None
+            cache[t] = set(_words(p.read_text(encoding="utf-8"))) if p and p.exists() else set()
+        return cache[t]
+
+    return lambda ts: set().union(*(words_at(t) for t in ts)) if ts else set()
+
+
 def notes_ratio(course: dict, ch: str) -> dict | None:
     build = Path(course["paths"]["build"]) / ch
     tp, np_ = build / "transcript.txt", build / "notes.md"
@@ -1151,6 +1265,20 @@ def notes_ratio(course: dict, ch: str) -> dict | None:
     transcript = re.sub(r"^\[\d+\] ", "", tp.read_text(encoding="utf-8"), flags=re.M)
     notes = np_.read_text(encoding="utf-8")
     prose = notes_prose(notes)
+    markup = len(notes) - len(prose)
+    screen = 0
+    if course.get("content_type") == "talk":
+        frames = []
+        mp = build / "manifest.json"
+        if mp.exists():
+            try:
+                frames = json.loads(mp.read_text(encoding="utf-8")).get("frames") or []
+            except ValueError:
+                pass
+        lines = notes.split("\n")
+        drop = screen_verbatim_lines(lines, frame_ocr_lookup(build, frames))
+        kept = notes_prose("\n".join(x for k, x in enumerate(lines) if k not in drop))
+        screen, prose = len(prose) - len(kept), kept
     lo, hi = course["verify"]["notes_ratio"]
     ratio = len(prose) / max(len(transcript), 1)
     return {
@@ -1159,7 +1287,8 @@ def notes_ratio(course: dict, ch: str) -> dict | None:
         "verdict": "low" if ratio < lo else "high" if ratio > hi else "ok",
         "prose_chars": len(prose),
         "notes_chars": len(notes),
-        "markup_chars": len(notes) - len(prose),
+        "markup_chars": markup,
+        "screen_chars": screen,
         "transcript_chars": len(transcript),
     }
 
